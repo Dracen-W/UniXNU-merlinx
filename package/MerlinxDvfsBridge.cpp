@@ -355,7 +355,7 @@ extern "C" void merlinx_dvfs_start(volatile uint8_t *apmixed_base, volatile uint
     }
 
     /* Register non-invasive XNU CLPC perfcontrol callbacks */
-    sched_perfcontrol_callbacks_t cbs;
+    struct sched_perfcontrol_callbacks cbs;
     memset(&cbs, 0, sizeof(cbs));
     cbs.version      = SCHED_PERFCONTROL_CALLBACKS_VERSION_CURRENT;
     cbs.csw          = merlinxPerfCsw;
