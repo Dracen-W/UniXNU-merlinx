@@ -77,7 +77,7 @@ cmd += [
     "-I", str(SOC_INC),
     *dw_flags,
 ]
-subprocess.run(cmd, check=True)
+subprocess.run(cmd, cwd=record["directory"], check=True)
 objects.append(bridge_obj)
 
 archive = OUT / "libMt6768Power.a"
