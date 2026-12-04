@@ -12,8 +12,10 @@ from dw_config import load_resolved_config, cflags_for
 from kernel_target import TRIPLE
 
 DEVICE = Path(os.environ.get("UNIXNU_DEVICE", ROOT))
-SOC_POWER = ROOT / "soc/mt6768/power"
-SOC_INC = ROOT / "soc/mt6768/include"
+soc_env = os.environ.get("UNIXNU_SOC", "").strip()
+SOC_DIR = Path(soc_env) if soc_env else (ROOT / "soc/mt6768")
+SOC_POWER = SOC_DIR / "power"
+SOC_INC = SOC_DIR / "include"
 OUT = ROOT / "build/mt6768-power"
 OUT.mkdir(parents=True, exist_ok=True)
 
