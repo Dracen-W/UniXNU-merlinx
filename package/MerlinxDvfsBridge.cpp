@@ -136,14 +136,15 @@ static void xnuLogLine(void *, const char *msg)
 static dw_qos_tier_t mapPerfctlClass(perfcontrol_class_t cls)
 {
     switch (cls) {
-    case PERFCONTROL_CLASS_IDLE:           return DW_QOS_IDLE;
-    case PERFCONTROL_CLASS_BACKGROUND:     return DW_QOS_BG;
-    case PERFCONTROL_CLASS_UTILITY:        return DW_QOS_UT;
-    case PERFCONTROL_CLASS_NONUI:          return DW_QOS_DF;
-    case PERFCONTROL_CLASS_USER_INITIATED: return DW_QOS_IN;
-    case PERFCONTROL_CLASS_UI:             return DW_QOS_UI;
-    case PERFCONTROL_CLASS_REALTIME:       return DW_QOS_RT;
-    default:                               return DW_QOS_DF;
+    case PERFCONTROL_CLASS_IDLE:       return DW_QOS_IDLE;
+    case PERFCONTROL_CLASS_BACKGROUND: return DW_QOS_BG;
+    case PERFCONTROL_CLASS_UTILITY:    return DW_QOS_UT;
+    case PERFCONTROL_CLASS_NONUI:      return DW_QOS_DF;
+    case PERFCONTROL_CLASS_KERNEL:     return DW_QOS_IN;
+    case PERFCONTROL_CLASS_UI:         return DW_QOS_UI;
+    case PERFCONTROL_CLASS_ABOVEUI:
+    case PERFCONTROL_CLASS_REALTIME:   return DW_QOS_RT;
+    default:                           return DW_QOS_DF;
     }
 }
 
