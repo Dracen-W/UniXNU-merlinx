@@ -20,6 +20,7 @@ void native_hid_input_observed(unsigned stage, int status);
 void native_hid_live_checkpoint(IOService *service);
 bool native_hid_input_requested(void);
 void merlinx_usb_log_line(const char *fmt, ...);
+void merlinx_dvfs_notify_input_boost(void) __attribute__((weak));
 }
 
 // Report 1/2: keyboard (0x01/0x06) + Consumer Menu / Home button.
@@ -351,6 +352,9 @@ class NativeHidInput : public IOHIDDevice {
         }
         self->lastSentButtons = hwMask;
         uint8_t combined = static_cast<uint8_t>(hwMask | (self->down ? MERLINX_BTN_HOME : 0x00U));
+        if (hwMask != 0U && merlinx_dvfs_notify_input_boost) {
+            merlinx_dvfs_notify_input_boost();
+        }
         IOReturn result = self->dispatchConsumerReport(combined);
         merlinx_usb_log_line("[BTN-HID] rpt2 bits=0x%02x kr=0x%x\n",
             static_cast<unsigned>(combined), static_cast<unsigned>(result));

@@ -388,6 +388,11 @@ static bool merlinxPmicWrite(uint32_t reg, uint32_t val)
     return ok;
 }
 
+extern "C" void merlinx_dvfs_start(volatile uint8_t *apmixed, volatile uint8_t *pwrap) __attribute__((weak));
+extern "C" void merlinx_dvfs_notify_display_ready(void) __attribute__((weak));
+extern "C" void merlinx_pwrap_lock(void) { merlinxPwrapAcquire(); }
+extern "C" void merlinx_pwrap_unlock(void) { merlinxPwrapRelease(); }
+
 extern "C" bool merlinx_pmic_read(uint32_t reg, uint32_t *outVal)
 {
     if (!gPwrapBase) {
@@ -657,6 +662,9 @@ static void merlinxBoostCpuClocks(bool forceReport)
 
     if (okBig || okLit) {
         gCpuClocksBoosted = true;
+        if (merlinx_dvfs_start) {
+            merlinx_dvfs_start(gApmixedBase, gPwrapBase);
+        }
     }
 }
 
@@ -1741,6 +1749,9 @@ void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uin
     }
     native_legacy_frame_count=n+1;
     dline(31,"DISP FRAME %u K%u",n+1,kind);
+    if (n == 0 && merlinx_dvfs_notify_display_ready) {
+        merlinx_dvfs_notify_display_ready();
+    }
     if(n<NATIVE_LEGACY_FRAMES)
         printf("sheng-fb: frame %u kind %u: %llu lit pixels in (%llu,%llu)-(%llu,%llu)\n",n,kind,count,minx,miny,maxx,maxy);
 }
