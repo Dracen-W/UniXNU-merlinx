@@ -1,0 +1,52 @@
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+index 1750d3a..eb007c8 100644
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -175,9 +175,23 @@ extern void get_largest_zone_info(char *zone_name, size_t zone_name_len, uint64_
+  * soon be in effect down in the ledgers.
+  */
+ 
++/* Optional boot-arg floor (MB) for fatal per-process memory limits (0 = disabled). */
++static int32_t jetsam_memlimit_floor_mb = 0;
++
++static inline int32_t
++memorystatus_apply_memlimit_floor(int32_t limit, boolean_t is_fatal)
++{
++	if (is_fatal && jetsam_memlimit_floor_mb > 0 && limit > 0 &&
++	    limit < jetsam_memlimit_floor_mb) {
++		return jetsam_memlimit_floor_mb;
++	}
++	return limit;
++}
++
+ #define SET_ACTIVE_LIMITS_LOCKED(p, limit, is_fatal)                    \
+ MACRO_BEGIN                                                             \
+-(p)->p_memstat_memlimit_active = (limit);                               \
++(p)->p_memstat_memlimit_active =                                        \
++	memorystatus_apply_memlimit_floor((limit), (is_fatal));         \
+    if (is_fatal) {                                                      \
+ 	   (p)->p_memstat_state |= P_MEMSTAT_MEMLIMIT_ACTIVE_FATAL;     \
+    } else {                                                             \
+@@ -187,7 +201,8 @@ MACRO_END
+ 
+ #define SET_INACTIVE_LIMITS_LOCKED(p, limit, is_fatal)                  \
+ MACRO_BEGIN                                                             \
+-(p)->p_memstat_memlimit_inactive = (limit);                             \
++(p)->p_memstat_memlimit_inactive =                                      \
++	memorystatus_apply_memlimit_floor((limit), (is_fatal));         \
+    if (is_fatal) {                                                      \
+ 	   (p)->p_memstat_state |= P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL;   \
+    } else {                                                             \
+@@ -1461,6 +1476,12 @@ memorystatus_init(void)
+ 	}
+ #endif
+ 
++	/* Optional floor (MB) for fatal per-process jetsam limits (e.g. in-process Mali/Panfrost shader compile). */
++	if (!PE_parse_boot_argn("jetsam_memlimit_floor_mb", &jetsam_memlimit_floor_mb, sizeof(jetsam_memlimit_floor_mb)) ||
++	    jetsam_memlimit_floor_mb < 0) {
++		jetsam_memlimit_floor_mb = 0;
++	}
++
+ 	/* Check the boot-arg to see if fast jetsam is allowed */
+ 	if (!PE_parse_boot_argn("fast_jetsam_enabled", &fast_jetsam_enabled, sizeof(fast_jetsam_enabled))) {
+ 		fast_jetsam_enabled = 0;
