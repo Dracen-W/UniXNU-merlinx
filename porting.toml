@@ -6,7 +6,7 @@ soc = "MT6768"
 os_profile = "ios-16.7.16-20H392"
 # Related repositories (rendered by the device documentation workflow):
 #   UniXNU-merlinx, uefi-merlinx, UniXNU-MT6768-common, NativeEmmc, Mali-G52, MaliMetal
-summary = "Redmi Note 9 (merlinx, MT6768) iOS 16.7.16 (20H392) bring-up: boots 8-core XNU-8796 from p33 through UEFI, NativeEmmc (DMA 41.2 MB/s), NativeLegacyDisplay (backboardd actively swapping 1080x2340 frames), FocalTech FT8719 SPI0 touch, and Mali-G52 kernel service (M1/M2 ABI verified) with unified CONFIG_XNU_DW_* layering (mt6768.config -> merlinx_defconfig -> merlinx-iOS16.7.config). MaliMetal userland _MTLDevice ABI fix is implemented and awaiting rebuilt ios16 addon verification on device; Wi-Fi, audio, and battery remain pending."
+summary = "Redmi Note 9 (merlinx, MT6768) iOS 16.7.16 (20H392, iPhone10,6) bring-up: boots 8-core XNU-8796 from p33 through UEFI, NativeEmmc (DMA 41.2 MB/s), NativeLegacyDisplay (1080x2340 Lock Screen, Home Screen and apps), FocalTech FT8719 SPI0 touch, Mali-G52 + MaliMetal GPU compositing, jetsam_memlimit_floor_mb=256 (mediaserverd stable), and Phase 1 MT6768/MT6358 DVFS. Step 1 (boot full-speed hold, eMMC no-sleep poll, touch boost) and Step 2 (iPhone X bottom-edge gesture fix) are built and under hardware test; App UI stutter (AMP/vsync/Mali IRQ), audio/volume HUD, Wi-Fi, Bluetooth, and battery remain pending. Submodule docs are pending update."
 repositories = [
   { name = "UniXNU-merlinx", url = "https://github.com/Dracen-W/UniXNU-merlinx", role = "device" },
   { name = "uefi-merlinx", url = "https://github.com/Dracen-W/uefi-merlinx", role = "firmware" },
