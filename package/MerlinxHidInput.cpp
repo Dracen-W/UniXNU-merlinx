@@ -6,6 +6,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
+#include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSNumber.h>
@@ -73,6 +74,140 @@ static volatile uint8_t gHidLastContacts = 0;
 static volatile uint8_t gHidLastFlags = 0;
 static volatile uint8_t gHidButtonMask = 0;
 static volatile uint32_t gHidButtonSeq = 0;
+
+/*
+ * Full-screen edge gesture support for iOS 16+ (Home Indicator & App Switcher).
+ *
+ * UIKit's _UIEventHIDTouchEdgeTypeForHIDEvent derives UITouch edge type solely from
+ * kIOHIDDigitizerEventFromEdgeTip (0x800) in the digitizer EventMask, which stock
+ * IOHIDEventDriver never sets for generic HID Touch Screen reports.
+ *
+ * Verified on iOS 16.7.16 (20H392) IOHIDFamily (arm64 non-PAC):
+ *   IOHIDEventDriver::dispatchEvent  = vtable slot 198 (+0x630)
+ *   IOHIDEvent::getType              = vtable slot  18 (+0x90)
+ *   IOHIDEvent::getIntegerValue      = vtable slot  23 (+0xb8)
+ *   IOHIDEvent::setIntegerValue      = vtable slot  24 (+0xc0)
+ *   IOHIDEvent::getFixedValue        = vtable slot  25 (+0xc8)
+ *   IOHIDEvent::_children (OSArray*) = object offset +24
+ */
+namespace edge_tag {
+constexpr unsigned kVtableSlots   = 256U;
+constexpr unsigned kSlotDispatch  = 198U;
+constexpr unsigned kSlotGetType   = 18U;
+constexpr unsigned kSlotGetInt    = 23U;
+constexpr unsigned kSlotSetInt    = 24U;
+constexpr unsigned kSlotGetFixed  = 25U;
+constexpr unsigned kMaxContacts   = 256U;
+
+constexpr uint32_t kEventDigitizer = 11U;
+constexpr uint32_t kFieldX         = 0xB0000U;
+constexpr uint32_t kFieldY         = 0xB0001U;
+constexpr uint32_t kFieldIndex     = 0xB0005U;
+constexpr uint32_t kFieldMask      = 0xB0007U;
+constexpr uint32_t kFieldTouch     = 0xB0009U;
+constexpr uint32_t kMaskTouch      = 0x2U;
+constexpr uint32_t kFromEdgeTip    = 0x800U;
+
+/* Generous bezel-compensated edge margins in normalized 16.16 IOFixed [0..65536] for 1080x2340 */
+constexpr int32_t kEdgeXFixed    = (48 * 65536) / 1080; /* ~16pt left/right back-swipe */
+constexpr int32_t kEdgeTopFixed  = (48 * 65536) / 2340; /* ~16pt top Control/Notification Center */
+constexpr int32_t kEdgeBotFixed  = (64 * 65536) / 2340; /* ~21pt bottom Home Indicator swipe-up */
+
+static uintptr_t gOrigDispatch = 0;
+static bool      gFromEdge[kMaxContacts];
+static volatile uint32_t gEdgeContacts = 0;
+
+template <typename R, typename... Args>
+static inline R vcall(void *obj, unsigned slot, Args... args) {
+    uintptr_t *vt = *reinterpret_cast<uintptr_t **>(obj);
+    return reinterpret_cast<R (*)(void *, Args...)>(vt[slot])(obj, args...);
+}
+
+static bool tagFinger(void *child) {
+    if (vcall<uint32_t, IOOptionBits>(child, kSlotGetType, 0) != kEventDigitizer) {
+        return false;
+    }
+    const uint32_t idx = static_cast<uint32_t>(
+        vcall<int32_t, uint32_t, IOOptionBits>(child, kSlotGetInt, kFieldIndex, 0));
+    if (idx >= kMaxContacts) {
+        return false;
+    }
+    const uint32_t mask = static_cast<uint32_t>(
+        vcall<int32_t, uint32_t, IOOptionBits>(child, kSlotGetInt, kFieldMask, 0));
+    const bool touch = (vcall<int32_t, uint32_t, IOOptionBits>(child, kSlotGetInt, kFieldTouch, 0) != 0);
+
+    if ((mask & kMaskTouch) != 0U && touch) {
+        const int32_t fx = vcall<int32_t, uint32_t, IOOptionBits>(child, kSlotGetFixed, kFieldX, 0);
+        const int32_t fy = vcall<int32_t, uint32_t, IOOptionBits>(child, kSlotGetFixed, kFieldY, 0);
+        const bool atEdge = (fx <= kEdgeXFixed) || (fx >= 65536 - kEdgeXFixed) ||
+                            (fy <= kEdgeTopFixed) || (fy >= 65536 - kEdgeBotFixed);
+        gFromEdge[idx] = atEdge;
+        if (atEdge) {
+            __atomic_fetch_add(&gEdgeContacts, 1U, __ATOMIC_RELAXED);
+        }
+    }
+    const bool edged = gFromEdge[idx];
+    if (edged) {
+        vcall<void, uint32_t, int32_t, IOOptionBits>(
+            child, kSlotSetInt, kFieldMask, static_cast<int32_t>(mask | kFromEdgeTip), 0);
+    }
+    if (!touch && (mask & kMaskTouch) != 0U) {
+        gFromEdge[idx] = false;
+    }
+    return edged;
+}
+
+static void wrappedDispatch(IOService *self, OSObject *event, IOOptionBits options) {
+    if (event && vcall<uint32_t, IOOptionBits>(event, kSlotGetType, 0) == kEventDigitizer) {
+        OSArray *children = *reinterpret_cast<OSArray **>(reinterpret_cast<uint8_t *>(event) + 24);
+        if (children && OSDynamicCast(OSArray, children) && children->getCount() > 0U) {
+            bool anyEdge = false;
+            const unsigned cnt = children->getCount();
+            for (unsigned i = 0; i < cnt; ++i) {
+                OSObject *child = children->getObject(i);
+                if (child && child->metaCast("IOHIDEvent")) {
+                    anyEdge |= tagFinger(child);
+                }
+            }
+            if (anyEdge) {
+                const uint32_t mask = static_cast<uint32_t>(
+                    vcall<int32_t, uint32_t, IOOptionBits>(event, kSlotGetInt, kFieldMask, 0));
+                vcall<void, uint32_t, int32_t, IOOptionBits>(
+                    event, kSlotSetInt, kFieldMask, static_cast<int32_t>(mask | kFromEdgeTip), 0);
+            }
+        } else if (!children) {
+            (void)tagFinger(event);
+        }
+    }
+    reinterpret_cast<void (*)(IOService *, OSObject *, IOOptionBits)>(gOrigDispatch)(self, event, options);
+}
+
+static void install(IORegistryEntry *driver) {
+    if (gOrigDispatch != 0U || !driver) {
+        return;
+    }
+    unsigned enableEdge = 1U;
+    (void)PE_parse_boot_argn("hid-edge", &enableEdge, sizeof(enableEdge));
+    if (enableEdge == 0U) {
+        return;
+    }
+    driver->setProperty("Built-In", true);
+    driver->setProperty("DisplayIntegrated", true);
+
+    uintptr_t *origVt = *reinterpret_cast<uintptr_t **>(driver);
+    uintptr_t *copyVt = static_cast<uintptr_t *>(IOMalloc(kVtableSlots * sizeof(uintptr_t)));
+    if (!copyVt) {
+        return;
+    }
+    memcpy(copyVt, origVt, kVtableSlots * sizeof(uintptr_t));
+    gOrigDispatch = copyVt[kSlotDispatch];
+    copyVt[kSlotDispatch] = reinterpret_cast<uintptr_t>(&wrappedDispatch);
+    __asm__ volatile("dmb ish" ::: "memory");
+    *reinterpret_cast<uintptr_t **>(driver) = copyVt;
+    merlinx_usb_log_line("[FTS-EDGE] installed FromEdgeTip hook on IOHIDEventDriver (orig=0x%llx)\n",
+        static_cast<unsigned long long>(gOrigDispatch));
+}
+} // namespace edge_tag
 } // namespace
 
 class NativeHidInput : public IOHIDDevice {
@@ -130,19 +265,26 @@ class NativeHidInput : public IOHIDDevice {
         return false;
     }
 
-    static bool hasEventDriver(IORegistryEntry *parent, unsigned depth) {
+    static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth) {
         if (!depth || !parent) {
-            return false;
+            return nullptr;
         }
         OSIterator *it = parent->getChildIterator(gIOServicePlane);
         if (!it) {
-            return false;
+            return nullptr;
         }
-        bool found = false;
+        IORegistryEntry *found = nullptr;
         while (OSObject *child = it->getNextObject()) {
             IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, child);
-            if (entry && (entry->metaCast("IOHIDEventDriver") || hasEventDriver(entry, depth - 1))) {
-                found = true;
+            if (!entry) {
+                continue;
+            }
+            if (entry->metaCast("IOHIDEventDriver")) {
+                found = entry;
+                break;
+            }
+            if (IORegistryEntry *nested = findEventDriver(entry, depth - 1)) {
+                found = nested;
                 break;
             }
         }
@@ -150,10 +292,16 @@ class NativeHidInput : public IOHIDDevice {
         return found;
     }
 
+    static bool hasEventDriver(IORegistryEntry *parent, unsigned depth) {
+        return findEventDriver(parent, depth) != nullptr;
+    }
+
     bool hasEventDriverCached() {
         if (!eventDriverFound) {
-            eventDriverFound = hasEventDriver(this, 4);
-            if (eventDriverFound) {
+            IORegistryEntry *driver = findEventDriver(this, 4);
+            if (driver) {
+                eventDriverFound = true;
+                edge_tag::install(driver);
                 native_hid_live_checkpoint(this);
             }
         }
@@ -238,7 +386,7 @@ class NativeHidInput : public IOHIDDevice {
             }
 
             unsigned char *f = report + 1 + slot * 6;
-            f[0] = tipDown ? 1U : 2U;
+            f[0] = tipDown ? 3U : 2U; /* bit0=TipSwitch, bit1=TouchValid(0x47) must be 1 on down+up */
             f[1] = static_cast<unsigned char>(contactId);
             f[2] = static_cast<unsigned char>(x & 0xffU);
             f[3] = static_cast<unsigned char>((x >> 8) & 0xffU);
@@ -435,6 +583,9 @@ public:
         if (touchOnly || touchEnabled) {
             setProperty("Built-In", true);
             setProperty("DisplayIntegrated", true);
+            setProperty("DigitizerCollectionDispatch", true);
+            setProperty("SurfaceWidth",  static_cast<uint32_t>(68U << 16), 32);
+            setProperty("SurfaceHeight", static_cast<uint32_t>(148U << 16), 32);
         }
         if (!IOHIDDevice::start(provider)) {
             return false;
