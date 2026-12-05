@@ -59,7 +59,8 @@ namespace {
 
 constexpr int kMaxCpus = 8;
 constexpr int kLittleCpuCount = 6; /* MT6768: CPUs 0..5 = Cortex-A55, CPUs 6..7 = Cortex-A75 */
-constexpr uint64_t kBootHoldFallbackNs = 220ULL * 1000000000ULL;
+constexpr uint64_t kPostDisplayGraceNs = 15ULL * 1000000000ULL;
+constexpr uint32_t kDvfsPollIntervalMs = 40U;
 
 struct alignas(64) PerCpuAcct {
     uint64_t lastTsAbs;
@@ -73,7 +74,7 @@ static PerCpuAcct gCpuAcct[kMaxCpus];
 static IOLock    *gDvfsLock = nullptr;
 static bool       gStarted = false;
 static bool       gDisplayReady = false;
-static uint64_t   gStartNs = 0;
+static uint64_t   gDisplayReadyNs = 0;
 
 static uint64_t xnuNowNs(void *)
 {
@@ -264,14 +265,17 @@ static void merlinxDvfsWorker(void *, wait_result_t)
     uint32_t log_ticks = 0;
 
     for (;;) {
-        IOSleep(CONFIG_XNU_DW_CPUFREQ_UP_RATE_MS);
+        IOSleep(kDvfsPollIntervalMs);
         const uint64_t now_ns = xnuNowNs(nullptr);
-        const uint64_t win_ns = (now_ns > prev_ns) ? (now_ns - prev_ns) : 12000000ULL;
+        const uint64_t win_ns = (now_ns > prev_ns) ? (now_ns - prev_ns) : 40000000ULL;
         prev_ns = now_ns;
 
-        if (!gDisplayReady && gStartNs != 0ULL && (now_ns - gStartNs) >= kBootHoldFallbackNs) {
-            gDisplayReady = true;
+        if (gDisplayReady && gDisplayReadyNs != 0ULL && (now_ns - gDisplayReadyNs) >= kPostDisplayGraceNs) {
+            gDisplayReadyNs = 0ULL;
             dw_dvfs_set_boot_hold(false);
+            if (merlinx_usb_log_line) {
+                merlinx_usb_log_line("[DVFS] post-boot settle done -> dynamic DVFS active\n");
+            }
         }
 
         dw_cpu_window_sample_t lit_s, big_s;
@@ -279,7 +283,7 @@ static void merlinxDvfsWorker(void *, wait_result_t)
         collectClusterSample(kLittleCpuCount, kMaxCpus - 1, now_ns, win_ns, &big_s);
         (void)dw_dvfs_report_cpu_window(&lit_s, &big_s);
 
-        if (++log_ticks >= 500U) { /* ~6s periodic summary only when active */
+        if (++log_ticks >= 250U) { /* ~10s periodic summary only when active */
             log_ticks = 0;
             dw_dvfs_stats_t st;
             dw_dvfs_get_stats(&st);
@@ -363,7 +367,6 @@ extern "C" void merlinx_dvfs_start(volatile uint8_t *apmixed_base, volatile uint
     cbs.state_update = merlinxPerfStateUpdate;
     sched_perfcontrol_register_callbacks(&cbs, 0);
 
-    gStartNs = xnuNowNs(nullptr);
     gStarted = true;
 
     thread_t worker = nullptr;
@@ -384,9 +387,9 @@ extern "C" void merlinx_dvfs_notify_display_ready(void)
         return;
     }
     gDisplayReady = true;
-    dw_dvfs_set_boot_hold(false);
+    gDisplayReadyNs = xnuNowNs(nullptr);
     if (merlinx_usb_log_line) {
-        merlinx_usb_log_line("[DVFS] LockScreen frame 1 ready -> dynamic DVFS active\n");
+        merlinx_usb_log_line("[DVFS] LockScreen frame 1 ready -> holding full speed for 15s settle\n");
     }
 }
 

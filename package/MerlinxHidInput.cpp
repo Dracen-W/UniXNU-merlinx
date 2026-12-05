@@ -297,6 +297,9 @@ class NativeHidInput : public IOHIDDevice {
         }
         report[1 + TOUCH_FINGERS * 6] = static_cast<unsigned char>(slot);
         gHidLastContacts = static_cast<uint8_t>(activeCount);
+        if (activeCount > 0U && merlinx_dvfs_notify_input_boost) {
+            merlinx_dvfs_notify_input_boost();
+        }
 
         IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(
             report, sizeof(report), kIODirectionNone);
