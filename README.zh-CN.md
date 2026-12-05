@@ -4,7 +4,7 @@
 
 # UniXNU-merlinx（iOS 16.7.16 / `20H392`）
 
-构建状态：[![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml)
+构建状态：[![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml) [![路线图](https://img.shields.io/badge/%E8%B7%AF%E7%BA%BF%E5%9B%BE-GitHub%20Project-2A5BD7?logo=github)](https://github.com/users/Dracen-W/projects/4)
 
 **小米 Redmi Note 9（`merlinx`，MediaTek MT6768 / Helio G85）** 的 UniXNU 设备仓库，当前默认分支适配目标为 **iPhone X（`iPhone10,6`，`d221ap`）iOS 16.7.16（`20H392`，XNU `8796.141.3`，Darwin `22.6.0`）**。
 
@@ -33,7 +33,7 @@
 
 - **[当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)** — `v68`/`v69`/`v70` 真机里程碑、分步推进路线（Step 1–4）及各子模块文档待更新清单。
 - **[iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — `20H392` 阶段实测踩坑与根因分析（`datamigrator` 卡死、Jetsam 内存底线、eMMC `IOSleep` 拖慢开机、MT6358 压差约束、全面屏手势、界面卡顿、音量 HUD 路由等）。
-- **[iPadOS 17.7.11 早期移植归档（`bringup-quirks-and-pitfalls.md`）](bringup-quirks-and-pitfalls.md)** — 早期 iPadOS 17.7.11（`21H461`）阶段的完整踩坑历史记录。
+- **[iPadOS 17.7.11 早期移植归档（`docs/merlinx/bringup-quirks-and-pitfalls.md`）](docs/merlinx/bringup-quirks-and-pitfalls.md)** — 早期 iPadOS 17.7.11（`21H461`）阶段的完整踩坑历史记录。
 - **[机器可读适配记录（`porting.toml`）](porting.toml)** — 供上游 `UniXNU/UniXNU` 官方文档站同步使用的结构化记录（已通过 `porting-record.py` 校验）。
 
 ## 统一配置体系（`CONFIG_XNU_DW_*`）

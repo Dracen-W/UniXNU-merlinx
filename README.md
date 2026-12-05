@@ -4,7 +4,7 @@
 
 # UniXNU-merlinx (iOS 16.7.16 / `20H392`)
 
-Status: [![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml)
+Status: [![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml) [![Roadmap](https://img.shields.io/badge/Roadmap-GitHub%20Project-2A5BD7?logo=github)](https://github.com/users/Dracen-W/projects/4)
 
 UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 / Helio G85)** targeting **iPhone X (`iPhone10,6`, `d221ap`) iOS 16.7.16 (`20H392`, XNU `8796.141.3`, Darwin `22.6.0`)**.
 
@@ -33,7 +33,7 @@ Documents are split by scope to keep history and active work separate:
 
 - **[Status & Roadmap (`docs/merlinx/status-and-roadmap.md`)](docs/merlinx/status-and-roadmap.md)** — Detailed hardware verification milestones (`v68`/`v69`/`v70`), 4-step active roadmap, and submodule doc sync queue.
 - **[iOS 16.7.16 Pitfalls & Pain Points (`docs/merlinx/ios16-pitfalls-and-pain-points.md`)](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — Technical root causes and constraints recorded during the `20H392` bring-up (datamigrator, Jetsam, DVFS/MT6358, eMMC stall, full-screen gestures, UI stutter, audio contract).
-- **[Legacy iPadOS 17.7.11 Bring-Up Archive (`bringup-quirks-and-pitfalls.md`)](bringup-quirks-and-pitfalls.md)** — Historical bring-up notes from the earlier iPadOS 17.7.11 (`21H461`) phase.
+- **[Legacy iPadOS 17.7.11 Bring-Up Archive (`docs/merlinx/bringup-quirks-and-pitfalls.md`)](docs/merlinx/bringup-quirks-and-pitfalls.md)** — Historical bring-up notes from the earlier iPadOS 17.7.11 (`21H461`) phase.
 - **[Machine-Readable Porting Record (`porting.toml`)](porting.toml)** — Structured per-area record validated against upstream `UniXNU/UniXNU/scripts/porting-record.py`.
 
 ## Unified Configuration (`CONFIG_XNU_DW_*`)

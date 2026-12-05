@@ -2,8 +2,8 @@
 
 > **归档说明：** 本文档记录的是早期 **iPadOS 17.7.11（`21H461`）** 阶段的移植踩坑历史。
 > 当前默认分支 **iOS 16.7.16（`20H392`）** 的最新进度与技术痛点已拆分至：
-> - [当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)
-> - [iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](docs/merlinx/ios16-pitfalls-and-pain-points.md)
+> - [当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](status-and-roadmap.md)
+> - [iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](ios16-pitfalls-and-pain-points.md)
 
 
 本文档汇总了 Redmi Note 9（merlinx / Helio G85 MT6768 / Mali-G52）移植 iPadOS 17.7.11（21H461）过程中遇到的所有隐蔽技术陷阱、非直觉行为（“神奇特性”），以及与 `ruby-ios-bringup`、`hakios-mt6768` 跨项目对比得出的关键教训。

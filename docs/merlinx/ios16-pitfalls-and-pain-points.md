@@ -1,6 +1,6 @@
 # UniXNU-merlinx iOS 16.7.16（`20H392`）技术痛点与踩坑记录
 
-返回：[README.zh-CN.md](../../README.zh-CN.md) | [当前阶段与路线图](status-and-roadmap.md) | [iPadOS 17.7.11 历史踩坑归档](../../bringup-quirks-and-pitfalls.md)
+返回：[README.zh-CN.md](../../README.zh-CN.md) | [当前阶段与路线图](status-and-roadmap.md) | [iPadOS 17.7.11 历史踩坑归档](bringup-quirks-and-pitfalls.md)
 
 本文档专门记录从 iPadOS 17.7.11 迁移至 **iPhone X（`iPhone10,6` / `d221ap`）iOS 16.7.16（`20H392`，XNU `8796.141.3`）** 之后遇到的关键技术痛点、实测根因与当前规避/修复方案。
 
