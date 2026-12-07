@@ -321,6 +321,11 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
         if not 0x10000000 <= size <= 0x200000000 or size % 0x200000:
             raise Error('Owned memory must be 256 MiB to 8 GiB in 2 MiB steps')
         chosen.append(('darwinboot-memory-size', struct.pack('<Q', size)))
+    if options.get('owned_memory_excluded_ranges'):
+        slots = int(str(options['owned_memory_excluded_ranges']), 0)
+        if not 1 <= slots <= 4096:
+            raise Error('Owned memory excluded ranges: a table size of 1 to 4096 ranges')
+        chosen.append(('darwinboot-memory-excluded', bytes(16 * slots)))
     if options.get('root_match_volume_uuid'):
         volume = str(uuid.UUID(options['root_match_volume_uuid'])).upper()
         chosen.append(('root-matching', ('<dict><key>IOProviderClass</key><string>IOMedia</string>'
