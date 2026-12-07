@@ -109,7 +109,7 @@ constexpr uint32_t kMaskTouch      = 0x2U;
 constexpr uint32_t kFromEdgeTip    = 0x800U;
 
 /* Generous bezel-compensated edge margins in normalized 16.16 IOFixed [0..65536] for 1080x2340 */
-constexpr int32_t kEdgeXFixed    = (48 * 65536) / 1080; /* ~16pt left/right back-swipe */
+constexpr int32_t kEdgeXFixed    = (64 * 65536) / 1080; /* ~21pt left/right back-swipe */
 constexpr int32_t kEdgeTopFixed  = (48 * 65536) / 2340; /* ~16pt top Control/Notification Center */
 constexpr int32_t kEdgeBotFixed  = (64 * 65536) / 2340; /* ~21pt bottom Home Indicator swipe-up */
 
@@ -232,7 +232,7 @@ class NativeHidInput : public IOHIDDevice {
     static constexpr int kBezelSnapXPx        = 12; // ~4pt outer horizontal bezel
     static constexpr int kBezelSnapTopPx      = 18; // ~6pt top bezel
     static constexpr int kBezelSnapBottomPx   = 32; // ~10.6pt bottom bezel
-    static constexpr int kEdgeAnchorSidePx    = 32; // ~10.6pt left/right back-swipe zone
+    static constexpr int kEdgeAnchorSidePx    = 48; // ~16pt left/right back-swipe zone
     static constexpr int kEdgeAnchorTopPx     = 28; // ~9.3pt Notification/Control Center zone
     static constexpr int kEdgeAnchorBottomPx  = 48; // ~16pt Home-indicator swipe-up zone
     static constexpr unsigned kHidCoordMax    = 32767U;
