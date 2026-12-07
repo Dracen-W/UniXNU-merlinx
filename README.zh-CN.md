@@ -18,12 +18,12 @@
 | --- | --- | --- |
 | 启动链（`uefi-merlinx` + `DarwinBoot`） | 已真机验证 | 从 `p33` 引导 8 核 XNU `8796.141.3`（`boot.img` 必须 `<= 64 MiB`；BL 拒绝 `fastboot boot`，需 `fastboot flash boot`）。 |
 | CPU（`SMP` + `PAN`） | 已真机验证 | `smp=1 cpus=8`（6×A55 + 2×A75，ARMv8.2 非 PAC，4 KiB 页），已启用原生 PAN。XNU 大小核 AMP 双集群调度（`__ARM_AMP__`）尚未启用。 |
-| 存储（`NativeEmmc`） | 已真机验证 | 8-bit DDR eMMC 5.1，DMA 约 41.2 MB/s；OS、SystemOS cryptex 与可写 Data 正常挂载。`v70` 已移除导致 `v69` 开机变慢的 `IOSleep(1)` 轮询阻塞。 |
-| 内存 / Jetsam | 已真机验证 | `owned_memory_size = 1792 MiB`，加入 `jetsam_memlimit_floor_mb=256` 后 `mediaserverd` 等核心守护进程稳定存活，不再触发 Jetsam 批杀（`v68` 验证）。 |
+| 存储（`NativeEmmc`） | 已真机验证 | 8-bit DDR eMMC 5.1，DMA 约 41.2 MB/s；OS、SystemOS cryptex 与可写 Data 正常挂载。提交 `e48b9e2` 已移除导致初版 Phase 1 DVFS（`99d4fed`）开机变慢的 `IOSleep(1)` 轮询阻塞。 |
+| 内存 / Jetsam | 已真机验证 | `owned_memory_size = 1792 MiB`，加入 `jetsam_memlimit_floor_mb=256` 后 `mediaserverd` 等核心守护进程稳定存活，不再触发 Jetsam 批杀（`20638e5` / `a863273` 验证）。 |
 | 显示（`NativeLegacyDisplay`） | 已真机验证 | MT6768 OVL0 扫描对齐（1080×2340），可进入锁屏、桌面及应用。应用界面仍存在间歇性卡顿（列为 Step 3 重点）。 |
 | GPU（`Mali-G52` + `MaliMetal`） | 已真机验证（部分） | `GPU_ID 0x74021000`，`M1/M2` ABI 验证通过，iOS 16 GPU 合成已跑通；帧节奏与 Mali Job 中断极性（`intpol`）优化留待 Step 3。 |
-| 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 真机测试中（`v70`） | SPI0 固件加载（`stage 3/3 err 0`）与常规点按/滑动可用；针对 iPhone X 全面屏底部 Home Indicator / 多任务手势的修复（`Touch Valid` + `FromEdgeTip` hook）已在 `v70` 合入测试。 |
-| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 真机测试中（`v70`） | Phase 1 CPU/GPU/eMMC DVFS 与 MT6358 PMIC 压差追踪已在 `v69` 跑通；`v70` 调整为开机全速拉满至 `DISP FRAME 1 + 15s` 并接入触摸提频。温控与能效细调留待 Phase 2。 |
+| 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 真机测试中（`b7cd252`） | SPI0 固件加载（`stage 3/3 err 0`）与常规点按/滑动可用；针对 iPhone X 全面屏底部 Home Indicator / 多任务手势的修复（`Touch Valid` + `FromEdgeTip` hook）已在 `b7cd252` 合入，正在真机测试。 |
+| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 真机测试中（`e48b9e2`） | Phase 1 CPU/GPU/eMMC DVFS 与 MT6358 PMIC 压差追踪已在 `99d4fed` 跑通；`e48b9e2` 调整为开机全速拉满至 `DISP FRAME 1 + 15s` 并接入触摸提频。温控与能效细调留待 Phase 2。 |
 | 音频与音量 HUD | 待实现 | 实体按键 HID 通路正常，但控制中心音量条拉不动——原因是 `mediaserverd` 尚无可用的 CoreAudio 输出路由（缺少 `Speaker`/`Hawking`/`Codec` 音频插件）。 |
 | Wi-Fi / 蓝牙 / 电池 / 基带 | 待实现 | 尚未进入开发阶段；`docs/` 下对应的上游通用参考文档已刻意保留供后续参考。 |
 
@@ -31,7 +31,7 @@
 
 仓库文档已按“当前阶段 / 技术痛点 / 历史归档”清晰拆分：
 
-- **[当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)** — `v68`/`v69`/`v70` 真机里程碑、分步推进路线（Step 1–4）及各子模块文档待更新清单。
+- **[当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)** — 按 commit 记录的真机里程碑（`a863273` / `99d4fed` / `e48b9e2` / `b7cd252`）、分步推进路线（Step 1–4）及各子模块文档待更新清单。
 - **[iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — `20H392` 阶段实测踩坑与根因分析（`datamigrator` 卡死、Jetsam 内存底线、eMMC `IOSleep` 拖慢开机、MT6358 压差约束、全面屏手势、界面卡顿、音量 HUD 路由等）。
 - **[iPadOS 17.7.11 早期移植归档（`docs/merlinx/bringup-quirks-and-pitfalls.md`）](docs/merlinx/bringup-quirks-and-pitfalls.md)** — 早期 iPadOS 17.7.11（`21H461`）阶段的完整踩坑历史记录。
 - **[机器可读适配记录（`porting.toml`）](porting.toml)** — 供上游 `UniXNU/UniXNU` 官方文档站同步使用的结构化记录（已通过 `porting-record.py` 校验）。

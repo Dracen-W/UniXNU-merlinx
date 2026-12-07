@@ -18,12 +18,12 @@ UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 /
 | --- | --- | --- |
 | Boot Chain (`uefi-merlinx` + `DarwinBoot`) | Verified | Boots 8-core XNU `8796.141.3` from `p33` (`boot.img` must stay `<= 64 MiB`; bootloader rejects `fastboot boot`, flash via `fastboot flash boot`). |
 | CPU (`SMP` + `PAN`) | Verified | `smp=1 cpus=8` (6×A55 + 2×A75, ARMv8.2 non-PAC, 4 KiB pages), native PAN enabled. XNU AMP 2-cluster scheduling (`__ARM_AMP__`) not enabled yet. |
-| Storage (`NativeEmmc`) | Verified | 8-bit DDR eMMC 5.1, DMA ~41.2 MB/s; OS, SystemOS cryptex, and persistent Data mount cleanly. `v70` removes the `IOSleep(1)` poll stall that regressed `v69` boot time. |
-| Memory / Jetsam | Verified | `owned_memory_size = 1792 MiB` with `jetsam_memlimit_floor_mb=256`; `mediaserverd` and core daemons stay alive without Jetsam kill storms (`v68`). |
+| Storage (`NativeEmmc`) | Verified | 8-bit DDR eMMC 5.1, DMA ~41.2 MB/s; OS, SystemOS cryptex, and persistent Data mount cleanly. Commit `e48b9e2` removes the `IOSleep(1)` poll stall that regressed boot time in the initial Phase 1 DVFS build (`99d4fed`). |
+| Memory / Jetsam | Verified | `owned_memory_size = 1792 MiB` with `jetsam_memlimit_floor_mb=256`; `mediaserverd` and core daemons stay alive without Jetsam kill storms (verified on `20638e5` / `a863273`). |
 | Display (`NativeLegacyDisplay`) | Verified | MT6768 OVL0 scanout aligned (1080×2340); Lock Screen, Home Screen, and apps render. App UI still shows intermittent stutter (targeted in Step 3). |
 | GPU (`Mali-G52` + `MaliMetal`) | Verified (partial) | `GPU_ID 0x74021000`, `M1/M2` ABI verified, GPU compositing active on iOS 16; frame pacing and Mali Job IRQ polarity (`intpol`) tuning remain in Step 3. |
-| Touch (`FocalTechTouch-FT8719` + `MerlinxHidInput`) | Testing (`v70`) | SPI0 firmware load (`stage 3/3 err 0`) and basic taps/swipes work; iPhone X bottom-edge Home Indicator / App Switcher gesture fix (`Touch Valid` + `FromEdgeTip` hook) is in `v70` testing. |
-| Power / DVFS (`UniXNU-MT6768-common/power/`) | Testing (`v70`) | Phase 1 CPU/GPU/eMMC DVFS with MT6358 PMIC VSRAM/VPROC tracking works on hardware (`v69`); `v70` holds full speed until `DISP FRAME 1 + 15s` and wires touch-down boost. Thermal/efficiency tuning is deferred to Phase 2. |
+| Touch (`FocalTechTouch-FT8719` + `MerlinxHidInput`) | Testing (`b7cd252`) | SPI0 firmware load (`stage 3/3 err 0`) and basic taps/swipes work; iPhone X bottom-edge Home Indicator / App Switcher gesture fix (`Touch Valid` + `FromEdgeTip` hook) landed in `b7cd252` and is under hardware testing. |
+| Power / DVFS (`UniXNU-MT6768-common/power/`) | Testing (`e48b9e2`) | Phase 1 CPU/GPU/eMMC DVFS with MT6358 PMIC VSRAM/VPROC tracking works on hardware (`99d4fed`); `e48b9e2` holds full speed until `DISP FRAME 1 + 15s` and wires touch-down boost. Thermal/efficiency tuning is deferred to Phase 2. |
 | Audio & Volume HUD | Pending | Power/volume HID keys work, but Control Center volume slider is immobile because no CoreAudio output route (`Speaker`/`Hawking`/`Codec`) is exposed to `mediaserverd` yet. |
 | Wi-Fi / Bluetooth / Battery / Cellular | Pending | Not implemented yet; upstream reference docs under `docs/` are intentionally retained for these future phases. |
 
@@ -31,7 +31,7 @@ UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 /
 
 Documents are split by scope to keep history and active work separate:
 
-- **[Status & Roadmap (`docs/merlinx/status-and-roadmap.md`)](docs/merlinx/status-and-roadmap.md)** — Detailed hardware verification milestones (`v68`/`v69`/`v70`), 4-step active roadmap, and submodule doc sync queue.
+- **[Status & Roadmap (`docs/merlinx/status-and-roadmap.md`)](docs/merlinx/status-and-roadmap.md)** — Detailed hardware verification milestones by commit (`a863273` / `99d4fed` / `e48b9e2` / `b7cd252`), 4-step active roadmap, and submodule doc sync queue.
 - **[iOS 16.7.16 Pitfalls & Pain Points (`docs/merlinx/ios16-pitfalls-and-pain-points.md`)](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — Technical root causes and constraints recorded during the `20H392` bring-up (datamigrator, Jetsam, DVFS/MT6358, eMMC stall, full-screen gestures, UI stutter, audio contract).
 - **[Legacy iPadOS 17.7.11 Bring-Up Archive (`docs/merlinx/bringup-quirks-and-pitfalls.md`)](docs/merlinx/bringup-quirks-and-pitfalls.md)** — Historical bring-up notes from the earlier iPadOS 17.7.11 (`21H461`) phase.
 - **[Machine-Readable Porting Record (`porting.toml`)](porting.toml)** — Structured per-area record validated against upstream `UniXNU/UniXNU/scripts/porting-record.py`.
