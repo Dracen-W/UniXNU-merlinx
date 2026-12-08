@@ -234,7 +234,7 @@ jobs:
                                   cdhashes.append(m[1])
                   if cdhashes:
                       subprocess.run(['python3', 'scripts/trust-append-module.py', str(tc_path), str(tc_path), *cdhashes], check=True)
-              PY
+          PY
             fi
           fi
           if [ -n "$data_seed_url" ]; then
