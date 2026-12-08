@@ -177,8 +177,10 @@ static_assert(sizeof(IOMobileFramebufferLegacy)==0x1660,"Actual original instanc
 // foreground layer (L3_ADDR) carries opaque Alpha = 0xFF (preventing OVL per-pixel alpha tinting),
 // and bound per-frame diagnostic scans after the first 2 frames to eliminate CPU stalls.
 extern "C" volatile uint32_t native_legacy_frame_count;
+extern "C" int merlinx_is_double_buffered(void);
 extern "C" volatile void *merlinx_get_active_scanout_va(volatile void *default_dst);
 extern "C" void merlinx_clean_scanout_range(const volatile void *va, size_t bytes);
+extern "C" void merlinx_present_scanout(void);
 
 static inline int merlinx_fast_frame_scan(const void *source, uint64_t sourceBytes,
     uint64_t sourceStride, uint32_t width, uint32_t height, uint64_t out[5]) {
@@ -237,6 +239,7 @@ static inline int merlinx_opaque_copy_pixels(volatile void *destination,
         }
     }
     merlinx_clean_scanout_range(activeDst, (size_t)height * (size_t)destinationStride);
+    merlinx_present_scanout();
     return 1;
 }
 
@@ -246,6 +249,13 @@ static inline uint64_t merlinx_opaque_copy_diff(volatile void *destination,
     void *shadow, int valid) {
     if (!native_legacy_copy_layout(destination,destinationBytes,destinationStride,
         source,sourceBytes,sourceStride,width,height)) return UINT64_MAX;
+    if (merlinx_is_double_buffered()) {
+        if (!merlinx_opaque_copy_pixels(destination, destinationBytes, destinationStride,
+                source, sourceBytes, sourceStride, width, height)) {
+            return UINT64_MAX;
+        }
+        return (uint64_t)height * (uint64_t)width * 4ULL;
+    }
     volatile void *activeDst = merlinx_get_active_scanout_va(destination);
     uintptr_t dst=(uintptr_t)activeDst, src=(uintptr_t)source;
     if (!shadow || ((uintptr_t)shadow&7) || (dst&7) || (destinationStride&7) || (width&1)) return UINT64_MAX;

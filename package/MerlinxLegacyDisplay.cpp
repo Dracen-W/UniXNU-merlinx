@@ -61,8 +61,10 @@ void merlinx_hid_get_stats(
     uint8_t *outLastContacts,
     uint8_t *outLastFlags);
 extern volatile uint32_t native_legacy_retired_frames;
+int merlinx_is_double_buffered(void);
 volatile void *merlinx_get_active_scanout_va(volatile void *default_dst);
 void merlinx_clean_scanout_range(const volatile void *va, size_t bytes);
+void merlinx_present_scanout(void);
 }
 
 static volatile uint32_t gInUsbCmd = 0;
@@ -101,6 +103,11 @@ static constexpr uint64_t kMtkDispsysSize     = 0x00020000ULL;
 static constexpr uint32_t kMtkOvl0Off         = 0x0000b000U;
 static constexpr uint32_t kMtkOvl02LOff       = 0x0000c000U;
 
+static constexpr uint32_t kOvlSta             = 0x000U;
+static constexpr uint32_t kOvlIntEn           = 0x004U;
+static constexpr uint32_t kOvlIntSta          = 0x008U;
+static constexpr uint32_t kOvlIntRegCmt       = (1U << 0);
+static constexpr uint32_t kOvlIntFmeCpl       = (1U << 1);
 static constexpr uint32_t kOvlSrcCon          = 0x02cU;
 
 static constexpr uint32_t kOvlL0Con           = 0x030U;
@@ -237,6 +244,13 @@ static volatile uint8_t *gIocfgLmBase = nullptr;
 
 static uint64_t gActiveScanoutPa = kMtkSimpleFbBasePa;
 static volatile uint8_t *gActiveScanoutVa = nullptr;
+static bool gOvlDoubleBufEnabled = false;
+static uint64_t gOvlBufPa[2] = {0, 0};
+static volatile uint8_t *gOvlBufVa[2] = {nullptr, nullptr};
+static uint32_t gOvlBackIdx = 1;
+static uint32_t gOvlFlipCount = 0;
+static uint32_t gOvlFlipSyncHits = 0;
+static uint32_t gOvlFlipTimeouts = 0;
 static bool gCarveoutBackgroundCleared = false;
 static bool gCpuClocksBoosted = false;
 static uint32_t gLastA75Mhz = 0;
@@ -831,6 +845,23 @@ static void merlinxFixupMtkOvl(bool wipeBackground)
         if (gCarveoutBase && gActiveScanoutPa >= kMtkMblockFbBasePa &&
             gActiveScanoutPa + kMtkSimpleFbSize <= kMtkMblockFbBasePa + kMtkMblockFbSize) {
             gActiveScanoutVa = gCarveoutBase + (gActiveScanoutPa - kMtkMblockFbBasePa);
+            unsigned dblBufArg = 1;
+            PE_parse_boot_argn("merlinx-dblbuf", &dblBufArg, sizeof(dblBufArg));
+            const uint64_t backPa = (gActiveScanoutPa + kMtkSimpleFbSize + 0xFFFFULL) & ~0xFFFFULL;
+            if (dblBufArg != 0 && gMerlinxRowOffset == 0 &&
+                (gOvl0BeforeSrcCon & (1U << 3)) != 0 &&
+                backPa + kMtkSimpleFbSize <= kMtkMblockFbBasePa + kMtkMblockFbSize - 0x4000ULL) {
+                gOvlBufPa[0] = gActiveScanoutPa;
+                gOvlBufVa[0] = gActiveScanoutVa;
+                gOvlBufPa[1] = backPa;
+                gOvlBufVa[1] = gCarveoutBase + (backPa - kMtkMblockFbBasePa);
+                gOvlBackIdx = 1;
+                merlinxWipeCarveoutRange(backPa, backPa + kMtkSimpleFbSize);
+                gOvlDoubleBufEnabled = true;
+                merlinx_usb_log_line(
+                    "[OVL] Double-buffer ready: buf0=0x%llx buf1=0x%llx (merlinx-dblbuf=1)\n",
+                    (unsigned long long)gOvlBufPa[0], (unsigned long long)gOvlBufPa[1]);
+            }
         }
 
         merlinx_usb_log_line(
@@ -1193,10 +1224,18 @@ static bool merlinxInitTouchHardware()
 
 } // namespace
 
+extern "C" int merlinx_is_double_buffered(void)
+{
+    return (gOvlDoubleBufEnabled && gDispsysBase && gOvlBufVa[0] && gOvlBufVa[1]) ? 1 : 0;
+}
+
 extern "C" volatile void *merlinx_get_active_scanout_va(volatile void *default_dst)
 {
     if (native_legacy_retired_frames >= 1 && !gCarveoutBackgroundCleared && gCarveoutBase) {
         merlinxFixupMtkOvl(true);
+    }
+    if (merlinx_is_double_buffered()) {
+        return gOvlBufVa[gOvlBackIdx & 1U];
     }
     volatile uint8_t *base = gActiveScanoutVa ? gActiveScanoutVa :
         reinterpret_cast<volatile uint8_t *>(default_dst);
@@ -1212,6 +1251,73 @@ extern "C" volatile void *merlinx_get_active_scanout_va(volatile void *default_d
         }
     }
     return base;
+}
+
+extern "C" void merlinx_present_scanout(void)
+{
+    if (!merlinx_is_double_buffered()) {
+        return;
+    }
+    volatile uint8_t *ovl0 = gDispsysBase + kMtkOvl0Off;
+    const uint32_t idx = gOvlBackIdx & 1U;
+    const uint64_t targetPa = gOvlBufPa[idx];
+    const uint32_t syncMask = kOvlIntRegCmt | kOvlIntFmeCpl;
+
+    /* Ensure REG_CMT and FME_CPL status bits are enabled in OVL_INTEN, then
+     * clear any stale status before programming OVL_L3_ADDR. */
+    const uint32_t inten = mmioRead32(ovl0, kOvlIntEn);
+    if ((inten & syncMask) != syncMask) {
+        mmioWrite32(ovl0, kOvlIntEn, inten | syncMask);
+    }
+    const uint32_t curSta = mmioRead32(ovl0, kOvlIntSta);
+    if (curSta & syncMask) {
+        mmioWrite32(ovl0, kOvlIntSta, curSta & ~syncMask);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    /* Program shadow register OVL_L3_ADDR; in video mode OVL0 latches this
+     * atomically at the next VSync/SOF boundary so scanout never tears. */
+    mmioWrite32(ovl0, kOvlL3Addr, static_cast<uint32_t>(targetPa));
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    /* Wait for hardware REG_CMT/FME_CPL (bounded to 18 ms > 16.67 ms @ 60 Hz)
+     * before releasing the previous front buffer for the next CPU copy. */
+    uint64_t t0Abs = 0, t0Ns = 0;
+    clock_get_uptime(&t0Abs);
+    absolutetime_to_nanoseconds(t0Abs, &t0Ns);
+    uint32_t seenSta = 0;
+    uint64_t waitedUs = 0;
+    for (;;) {
+        seenSta = mmioRead32(ovl0, kOvlIntSta);
+        if (seenSta & syncMask) {
+            mmioWrite32(ovl0, kOvlIntSta, seenSta & ~syncMask);
+            ++gOvlFlipSyncHits;
+            break;
+        }
+        uint64_t nowAbs = 0, nowNs = 0;
+        clock_get_uptime(&nowAbs);
+        absolutetime_to_nanoseconds(nowAbs, &nowNs);
+        waitedUs = (nowNs > t0Ns) ? ((nowNs - t0Ns) / 1000ULL) : 0ULL;
+        if (waitedUs >= 18000ULL) {
+            ++gOvlFlipTimeouts;
+            break;
+        }
+        if (waitedUs < 2000ULL) {
+            IODelay(100);
+        } else {
+            IOSleep(1);
+        }
+    }
+
+    gOvlBackIdx = idx ^ 1U;
+    ++gOvlFlipCount;
+    if (gOvlFlipCount == 1U || (gOvlFlipCount % 300U) == 0U) {
+        merlinx_usb_log_line(
+            "[OVL] Flip #%u pa=0x%llx sta=0x%x intsta=0x%x wait=%lluus (sync=%u tmo=%u)\n",
+            gOvlFlipCount, (unsigned long long)targetPa,
+            mmioRead32(ovl0, kOvlSta), seenSta,
+            (unsigned long long)waitedUs, gOvlFlipSyncHits, gOvlFlipTimeouts);
+    }
 }
 
 extern "C" void merlinx_clean_scanout_range(const volatile void *va, size_t bytes)
