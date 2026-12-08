@@ -856,7 +856,7 @@ static void merlinxFixupMtkOvl(bool wipeBackground)
                 gOvlBufPa[1] = backPa;
                 gOvlBufVa[1] = gCarveoutBase + (backPa - kMtkMblockFbBasePa);
                 gOvlBackIdx = 1;
-                merlinxWipeCarveoutRange(backPa, backPa + kMtkSimpleFbSize);
+                merlinxFillCarveoutRangeBlack(backPa, backPa + kMtkSimpleFbSize);
                 gOvlDoubleBufEnabled = true;
                 merlinx_usb_log_line(
                     "[OVL] Double-buffer ready: buf0=0x%llx buf1=0x%llx (merlinx-dblbuf=1)\n",
