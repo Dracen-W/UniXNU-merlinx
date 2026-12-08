@@ -120,9 +120,14 @@ def main():
     if (not cpu_regs or cpu_regs[0] != 0 or len(set(cpu_regs)) != len(cpu_regs) or len(cpu_regs) > 8
             or any(reg < 0 or reg > 0xffff or reg & 0xff for reg in cpu_regs)):
         parser.error('--cpu-regs: up to eight distinct Affinity1-numbered cores, boot CPU 0 first')
+    # MT6768 (Helio G85) physical Affinity1 layout:
+    #   0x000..0x500 = 6x Cortex-A55 (Efficiency cluster, cluster-type 'E')
+    #   0x600..0x700 = 2x Cortex-A75 (Performance cluster, cluster-type 'P')
     cpus = [node('cpu%d' % index, [('state', b'running\0' if index == 0 else b'waiting\0'),
                                    ('reg', struct.pack('<I', reg)),
-                                   ('device_type', b'cpu\0'), ('compatible', b'arm,cortex-a55\0'),
+                                   ('device_type', b'cpu\0'),
+                                   ('compatible', b'arm,cortex-a75\0' if reg >= 0x600 else b'arm,cortex-a55\0'),
+                                   ('cluster-type', struct.pack('<I', ord('P' if reg >= 0x600 else 'E'))),
                                    ('timebase-frequency', struct.pack('<I', TIMEBASE))])
             for index, reg in enumerate(cpu_regs)]
     apple_identity = args.ipad_identity or args.iphone_identity
