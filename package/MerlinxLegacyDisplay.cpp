@@ -61,6 +61,7 @@ void merlinx_hid_get_stats(
     uint8_t *outLastContacts,
     uint8_t *outLastFlags);
 extern volatile uint32_t native_legacy_retired_frames;
+extern volatile uint32_t native_legacy_direct[14];
 int merlinx_is_double_buffered(void);
 volatile void *merlinx_get_active_scanout_va(volatile void *default_dst);
 void merlinx_clean_scanout_range(const volatile void *va, size_t bytes);
@@ -1285,11 +1286,15 @@ extern "C" void merlinx_present_scanout(void)
         preClrSta = mmioRead32(ovl0, kOvlIntSta);
     }
 
-    /* Wait for hardware FME_CPL (frame scanout complete -> VBlank entry,
-     * bounded to 20 ms > 16.67 ms @ 60 Hz) BEFORE writing OVL_L3_ADDR.
-     * Writing OVL_L3_ADDR during VBlank prevents mid-screen tearing even if
-     * LK/UEFI left DISP_OVL0 in bypass-shadow mode, and still latches cleanly
-     * at the upcoming SOF when shadow registers are enabled. */
+    /* Program shadow register OVL_L3_ADDR BEFORE waiting for FME_CPL:
+     * hardware log confirmed OVL_EN=0x1 (shadow register mode enabled), where
+     * OVL_L3_ADDR latches atomically at the next SOF. Writing first ensures
+     * IOSleep(1) wakeups (~1 ms > ~0.2 ms VBlank) never miss the SOF window,
+     * and waiting for FME_CPL guarantees the previous front buffer has
+     * finished scanning out before CPU overwrites it. */
+    mmioWrite32(ovl0, kOvlL3Addr, static_cast<uint32_t>(targetPa));
+    __asm__ volatile("dsb sy" ::: "memory");
+
     uint64_t t0Abs = 0, t0Ns = 0;
     clock_get_uptime(&t0Abs);
     absolutetime_to_nanoseconds(t0Abs, &t0Ns);
@@ -1317,19 +1322,15 @@ extern "C" void merlinx_present_scanout(void)
         }
     }
 
-    /* Switch OVL_L3_ADDR strictly inside VBlank now that the previous front
-     * buffer has finished scanning out. */
-    mmioWrite32(ovl0, kOvlL3Addr, static_cast<uint32_t>(targetPa));
-    __asm__ volatile("dsb sy" ::: "memory");
-
     gOvlBackIdx = idx ^ 1U;
     ++gOvlFlipCount;
     if (gOvlFlipCount == 1U || (gOvlFlipCount % 300U) == 0U) {
         merlinx_usb_log_line(
-            "[OVL] Flip #%u pa=0x%llx sta=0x%x pre=0x%x intsta=0x%x wait=%lluus (sync=%u tmo=%u)\n",
+            "[OVL] Flip #%u pa=0x%llx sta=0x%x pre=0x%x intsta=0x%x wait=%lluus (sync=%u tmo=%u gpu_waits=%u max=%uus)\n",
             gOvlFlipCount, (unsigned long long)targetPa,
             mmioRead32(ovl0, kOvlSta), preClrSta, seenSta,
-            (unsigned long long)waitedUs, gOvlFlipSyncHits, gOvlFlipTimeouts);
+            (unsigned long long)waitedUs, gOvlFlipSyncHits, gOvlFlipTimeouts,
+            native_legacy_direct[9], native_legacy_direct[11]);
     }
 }
 

@@ -91,8 +91,51 @@ if component == 'NativeLegacyDisplay' and dw_cfg.get('CONFIG_XNU_DW_DISPLAY_IOS1
     )
     if old_sfi not in text:
         raise SystemExit('Expected 4-arg supportedFrameInfo not found in NativeLegacyDisplay.cpp')
+    text = text.replace(old_sfi, new_sfi, 1)
+    if dw_cfg.get('CONFIG_XNU_DW_DISPLAY_CPU_GPU_FENCE', True):
+        # Wire NativeLegacyDisplay::gpuWrote() into the CPU-copy scanout path so
+        # the CPU never copies an IOSurface while Mali-G52 is still rendering into it.
+        old_start_call = '        startVsync();startDirect();return true;'
+        new_start_call = (
+            '        startVsync();startDirect();startCpuFenceSync();return true;\n'
+            '    }\n'
+            '    void startCpuFenceSync() {\n'
+            '        if(fenceTimer || !primary)return;\n'
+            '        if(!&native_adreno_fences && !&native_adreno_fences_detail && !&native_adreno_surface_fence)return;\n'
+            '        IOWorkLoop *loop=getWorkLoop();\n'
+            '        fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n'
+            '        if(!fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess) {\n'
+            '            OSSafeReleaseNULL(fenceTimer);\n'
+            '            return;\n'
+            '        }\n'
+            '        unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));\n'
+            '        gopFenceIrq=(irqMode!=0);\n'
+            '        if(gopFenceIrq && &native_adreno_register_display_wake) {\n'
+            '            fenceWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::fenceWakeFired);\n'
+            '            if(fenceWakeSource) {\n'
+            '                if(loop->addEventSource(fenceWakeSource)==kIOReturnSuccess) {\n'
+            '                    fenceWakeSource->enable();\n'
+            '                    native_adreno_register_display_wake(&NativeLegacyDisplay::fenceWakeCallback,this);\n'
+            '                } else {\n'
+            '                    OSSafeReleaseNULL(fenceWakeSource);\n'
+            '                }\n'
+            '            }\n'
+            '        }'
+        )
+        if old_start_call not in text:
+            raise SystemExit('Expected startVsync();startDirect(); not found in NativeLegacyDisplay.cpp')
+        text = text.replace(old_start_call, new_start_call, 1)
+
+        old_cpu_map = '        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);'
+        new_cpu_map = (
+            '        if(fenceTimer && !gpuWrote(request)) {transferred=true;return;}\n'
+            '        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);'
+        )
+        if old_cpu_map not in text:
+            raise SystemExit('Expected CPU-copy source map not found in NativeLegacyDisplay.cpp')
+        text = text.replace(old_cpu_map, new_cpu_map, 1)
     staged = out / 'NativeLegacyDisplay.cpp'
-    staged.write_text(text.replace(old_sfi, new_sfi, 1))
+    staged.write_text(text)
     source = staged
 if component == 'NativeRamBlock':
     # Stage a fresh build-time copy of drivers/RamBlock into build/ram-block/src/
