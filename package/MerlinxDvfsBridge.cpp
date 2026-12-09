@@ -54,6 +54,17 @@ int  cpu_number(void);
 #ifndef CONFIG_XNU_DW_GPUFREQ_UP_THRESHOLD
 #define CONFIG_XNU_DW_GPUFREQ_UP_THRESHOLD 45
 #endif
+/*
+ * Temporary 850 MHz GPU stepless ceiling until Phase 2 thermal/power
+ * optimization is complete, at which point this will be raised to 950 MHz.
+ * Override at boot via `gpu-max-khz=<kHz>` (e.g., gpu-max-khz=950000).
+ */
+#ifndef CONFIG_XNU_DW_GPUFREQ_MAX_KHZ
+#define CONFIG_XNU_DW_GPUFREQ_MAX_KHZ 850000
+#endif
+#ifndef CONFIG_XNU_DW_GPUFREQ_STEP_KHZ
+#define CONFIG_XNU_DW_GPUFREQ_STEP_KHZ 5000
+#endif
 
 namespace {
 
@@ -349,8 +360,12 @@ extern "C" void merlinx_dvfs_start(volatile uint8_t *apmixed_base, volatile uint
     tuning.cpu_down_rate_limit_ms = CONFIG_XNU_DW_CPUFREQ_DOWN_RATE_MS;
     tuning.cpu_headroom_pct       = CONFIG_XNU_DW_CPUFREQ_HEADROOM_PCT;
     tuning.input_boost_ms         = CONFIG_XNU_DW_CPUFREQ_INPUT_BOOST_MS;
+    unsigned gpu_max_khz = CONFIG_XNU_DW_GPUFREQ_MAX_KHZ;
+    (void)PE_parse_boot_argn("gpu-max-khz", &gpu_max_khz, sizeof(gpu_max_khz));
     tuning.gpu_idle_gate_ms       = CONFIG_XNU_DW_GPUFREQ_IDLE_GATE_MS;
     tuning.gpu_up_threshold_pct   = CONFIG_XNU_DW_GPUFREQ_UP_THRESHOLD;
+    tuning.gpu_max_freq_khz       = gpu_max_khz;
+    tuning.gpu_step_khz           = CONFIG_XNU_DW_GPUFREQ_STEP_KHZ;
     tuning.enable_cpu_dvfs        = (CONFIG_XNU_DW_CPUFREQ_ENABLE != 0);
     tuning.enable_gpu_dvfs        = (CONFIG_XNU_DW_GPUFREQ_ENABLE != 0);
     tuning.start_in_boot_hold     = (CONFIG_XNU_DW_DVFS_BOOT_HOLD != 0);
@@ -374,10 +389,12 @@ extern "C" void merlinx_dvfs_start(volatile uint8_t *apmixed_base, volatile uint
         thread_deallocate(worker);
     }
     if (merlinx_usb_log_line) {
-        merlinx_usb_log_line("[DVFS] MT6768 governor started (boot_hold=%d cpu=%d gpu=%d)\n",
+        merlinx_usb_log_line("[DVFS] MT6768 governor started (boot_hold=%d cpu=%d gpu=%d gpu_max=%u kHz step=%u kHz)\n",
             tuning.start_in_boot_hold ? 1 : 0,
             tuning.enable_cpu_dvfs ? 1 : 0,
-            tuning.enable_gpu_dvfs ? 1 : 0);
+            tuning.enable_gpu_dvfs ? 1 : 0,
+            tuning.gpu_max_freq_khz,
+            tuning.gpu_step_khz);
     }
 }
 

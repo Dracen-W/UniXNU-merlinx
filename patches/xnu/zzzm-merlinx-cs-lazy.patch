@@ -1,0 +1,59 @@
+diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+index c900793..b6b62f2 100644
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -5737,6 +5737,24 @@ extern uint64_t mach_absolute_time(void);
+ #define CS_NATIVE4K_CHUNK       (1024 * 1024)
+ #define CS_NATIVE4K_UNCACHED    (32 * 1024 * 1024)
+ 
++static boolean_t
++cs_lazy_should_bypass(struct vnode *vp, struct cs_blob *blob)
++{
++	extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
++	static int cs_lazy_state = -1;
++	if (cs_lazy_state < 0) {
++		unsigned val = 0;
++		cs_lazy_state = (PE_parse_boot_argn("cs-lazy", &val, sizeof(val)) && val != 0) ? 1 : 0;
++	}
++	if (cs_lazy_state == 0 || vp == NULL || blob == NULL) {
++		return FALSE;
++	}
++	if (vp->v_mount == NULL || (vp->v_mount->mnt_flag & MNT_RDONLY) == 0) {
++		return FALSE;
++	}
++	return TRUE;
++}
++
+ __attribute__((noinline))
+ static int
+ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
+@@ -5750,7 +5768,7 @@ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
+ 	int error = EBADEXEC, ioflags;
+ 	kern_return_t kr;
+ 
+-	if (1 || blob->csb_hash_pageshift <= PAGE_SHIFT) {
++	if (cs_lazy_should_bypass(vp, blob) || 1 || blob->csb_hash_pageshift <= PAGE_SHIFT) {
+ 		return 0;
+ 	}
+ 	if (PAGE_SHIFT != 12 || blob->csb_hash_pageshift != 14 || cd == NULL || md == NULL ||
+@@ -6236,6 +6254,9 @@ cs_validate_range(
+ 
+ 
+ 	*tainted = 0;
++	if (cs_lazy_should_bypass(vp, blobs)) {
++		return TRUE;
++	}
+ 
+ 	for (offset_in_range = 0;
+ 	    offset_in_range < dsize;
+@@ -6303,6 +6324,10 @@ cs_validate_page(
+ 	*validated_p = VMP_CS_ALL_FALSE;
+ 	*tainted_p = VMP_CS_ALL_FALSE;
+ 	*nx_p = VMP_CS_ALL_FALSE;
++	if (cs_lazy_should_bypass(vp, blobs)) {
++		*validated_p = VMP_CS_ALL_TRUE;
++		return;
++	}
+ 
+ 	for (offset_in_page = 0;
+ 	    offset_in_page < PAGE_SIZE;

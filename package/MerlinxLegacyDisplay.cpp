@@ -5,6 +5,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
@@ -13,6 +14,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSerialize.h>
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <kern/thread_call.h>
@@ -35,6 +37,9 @@ void native_gop_redraw_ring(void) __attribute__((weak));
 void native_diag_process_summary(void) __attribute__((weak));
 void native_musb_log_printf(const char *fmt, ...) __attribute__((weak));
 void native_musb_cmd_append(const char *fmt, ...) __attribute__((weak));
+IOReturn armcpu_spi_attach(uint32_t intid, bool edge,
+    void (*handler)(void *), void *context, uint32_t *readback,
+    uint64_t *router) __attribute__((weak));
 
 int fts_touch_probe(void *board);
 extern char fts_touch_rows[4][120];
@@ -196,6 +201,17 @@ static constexpr uint32_t kSpiFifoSize        = 32U;
 static constexpr uint32_t kSpiHalfTicks       = 10U; // 109.2 MHz / (2 * 11) = ~4.96 MHz (< 8 MHz max)
 
 static constexpr uint32_t kGpioTouchIrq       = 1U;
+/* MT6768 EINT controller (merlinx.dts: eint@1000b000, SPI 186 -> GIC INTID 218, level-high). */
+static constexpr uint64_t kMtkEintBasePa      = 0x1000B000ULL;
+static constexpr uint32_t kEintStatOff        = 0x000U;
+static constexpr uint32_t kEintAckOff         = 0x040U;
+static constexpr uint32_t kEintMaskSetOff     = 0x0C0U;
+static constexpr uint32_t kEintMaskClrOff     = 0x100U;
+static constexpr uint32_t kEintSensSetOff     = 0x180U;
+static constexpr uint32_t kEintPolClrOff      = 0x380U;
+static constexpr uint32_t kEintDomEnOff       = 0x400U;
+static constexpr uint32_t kEintTouchBit       = (1U << kGpioTouchIrq);
+static constexpr uint32_t kGicEintIntid       = 32U + 186U;
 static constexpr uint32_t kGpioSpi0Miso       = 85U;
 static constexpr uint32_t kGpioSpi0Cs         = 86U;
 static constexpr uint32_t kGpioSpi0Mosi       = 87U;
@@ -213,6 +229,15 @@ static volatile uint8_t *gDispsysBase = nullptr;
 static IODeviceMemory *gGpioMem = nullptr;
 static IOMemoryMap    *gGpioMap = nullptr;
 static volatile uint8_t *gGpioBase = nullptr;
+
+static IODeviceMemory *gEintMem = nullptr;
+static IOMemoryMap    *gEintMap = nullptr;
+static volatile uint8_t *gEintBase = nullptr;
+static IOLock         *gFtsIrqLock = nullptr;
+static volatile uint32_t gFtsIrqPending = 0;
+static uint32_t        gFtsIrqWaitEvent = 0;
+static bool            gFtsIrqInitDone = false;
+static bool            gFtsIrqReady = false;
 
 static IODeviceMemory *gTopckMem = nullptr;
 static IOMemoryMap    *gTopckMap = nullptr;
@@ -1520,11 +1545,109 @@ extern "C" void fts_board_reset(void *context, int asserted)
     mtkGpioSetOut(kGpioTouchRst, asserted == 0);
 }
 
+static void merlinxEintIrqHandler(void *context)
+{
+    (void)context;
+    if (!gEintBase) {
+        return;
+    }
+    const uint32_t stat = mmioRead32(gEintBase, kEintStatOff);
+    if (stat == 0U) {
+        return;
+    }
+    /* Mask immediately to prevent level-triggered GIC storm until touch thread reads SPI0. */
+    mmioWrite32(gEintBase, kEintMaskSetOff, stat);
+    mmioWrite32(gEintBase, kEintAckOff, stat);
+    if ((stat & kEintTouchBit) != 0U) {
+        __atomic_add_fetch(&gFtsIrqPending, 1U, __ATOMIC_RELEASE);
+        thread_wakeup(&gFtsIrqWaitEvent);
+    }
+}
+
+static void merlinxInitTouchEintOnce()
+{
+    if (gFtsIrqInitDone) {
+        return;
+    }
+    gFtsIrqInitDone = true;
+
+    unsigned irqEnable = 1U;
+    (void)PE_parse_boot_argn("fts-irq", &irqEnable, sizeof(irqEnable));
+    if (irqEnable == 0U) {
+        merlinx_usb_log_line("[FTS-IRQ] disabled via fts-irq=0 -> 2 ms GPIO polling\n");
+        return;
+    }
+    if (!armcpu_spi_attach) {
+        merlinx_usb_log_line("[FTS-IRQ] armcpu_spi_attach unavailable -> 2 ms GPIO polling\n");
+        return;
+    }
+    if (!gEintBase) {
+        gEintBase = mapMmioWindow(kMtkEintBasePa, 0x1000ULL, &gEintMem, &gEintMap);
+    }
+    if (!gEintBase) {
+        merlinx_usb_log_line("[FTS-IRQ] EINT MMIO map failed -> 2 ms GPIO polling\n");
+        return;
+    }
+    gFtsIrqLock = IOLockAlloc();
+    if (!gFtsIrqLock) {
+        return;
+    }
+
+    /* Configure EINT1 (GPIO1): masked, level-sensitive, active-low, domain 0 enabled. */
+    mmioWrite32(gEintBase, kEintMaskSetOff, kEintTouchBit);
+    mmioWrite32(gEintBase, kEintSensSetOff, kEintTouchBit);
+    mmioWrite32(gEintBase, kEintPolClrOff,  kEintTouchBit);
+    const uint32_t dom = mmioRead32(gEintBase, kEintDomEnOff);
+    mmioWrite32(gEintBase, kEintDomEnOff, dom | kEintTouchBit);
+    mmioWrite32(gEintBase, kEintAckOff, kEintTouchBit);
+
+    uint32_t readback = 0U;
+    uint64_t router = 0ULL;
+    const IOReturn kr = armcpu_spi_attach(
+        kGicEintIntid, false, merlinxEintIrqHandler, nullptr, &readback, &router);
+    if (kr != kIOReturnSuccess) {
+        merlinx_usb_log_line("[FTS-IRQ] EINT1 attach failed (0x%x) -> 2 ms GPIO polling\n", kr);
+        return;
+    }
+    gFtsIrqReady = true;
+    merlinx_usb_log_line("[FTS-IRQ] EINT1 attached (intid=%u rb=%04x router=%llx) -> interrupt-driven touch\n",
+        kGicEintIntid, readback, router);
+}
+
 extern "C" int fts_board_irq_wait(void *context, unsigned timeout_ms)
 {
     (void)context;
+    merlinxInitTouchEintOnce();
+    const unsigned limitMs = (timeout_ms == 0U) ? 100U : timeout_ms;
+
+    if (gFtsIrqReady && gFtsIrqLock && gEintBase) {
+        if (mtkGpioGetIn(kGpioTouchIrq) == 0) {
+            __atomic_store_n(&gFtsIrqPending, 0U, __ATOMIC_RELEASE);
+            return FTS_OK;
+        }
+        uint64_t deadlineAbs = 0ULL;
+        clock_interval_to_deadline(limitMs, kMillisecondScale, &deadlineAbs);
+
+        IOLockLock(gFtsIrqLock);
+        __atomic_store_n(&gFtsIrqPending, 0U, __ATOMIC_RELEASE);
+        mmioWrite32(gEintBase, kEintAckOff, kEintTouchBit);
+        mmioWrite32(gEintBase, kEintMaskClrOff, kEintTouchBit);
+        if (mtkGpioGetIn(kGpioTouchIrq) != 0 &&
+            __atomic_load_n(&gFtsIrqPending, __ATOMIC_ACQUIRE) == 0U) {
+            (void)IOLockSleepDeadline(gFtsIrqLock, &gFtsIrqWaitEvent,
+                deadlineAbs, THREAD_ABORTSAFE);
+        }
+        mmioWrite32(gEintBase, kEintMaskSetOff, kEintTouchBit);
+        const uint32_t pending = __atomic_exchange_n(&gFtsIrqPending, 0U, __ATOMIC_ACQ_REL);
+        IOLockUnlock(gFtsIrqLock);
+
+        if (pending != 0U || mtkGpioGetIn(kGpioTouchIrq) == 0) {
+            return FTS_OK;
+        }
+        return FTS_ERR_TIMEOUT;
+    }
+
     unsigned waitedMs = 0;
-    unsigned limitMs = (timeout_ms == 0) ? 100U : timeout_ms;
     while (waitedMs < limitMs) {
         if (mtkGpioGetIn(kGpioTouchIrq) == 0) {
             return FTS_OK;
