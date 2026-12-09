@@ -107,6 +107,8 @@ static constexpr uint32_t kOvlSta             = 0x000U;
 static constexpr uint32_t kOvlIntEn           = 0x004U;
 static constexpr uint32_t kOvlIntSta          = 0x008U;
 static constexpr uint32_t kOvlIntFmeCpl       = (1U << 1);
+static constexpr uint32_t kOvlEn              = 0x00cU;
+static constexpr uint32_t kOvlDatapathCon     = 0x024U;
 static constexpr uint32_t kOvlSrcCon          = 0x02cU;
 
 static constexpr uint32_t kOvlL0Con           = 0x030U;
@@ -803,8 +805,9 @@ static void merlinxFixupMtkOvl(bool wipeBackground)
         gOvl02LBeforeL1Addr    = mmioRead32(ovl02l, kOvlL1Addr);
 
         merlinx_usb_log_line(
-            "[OVL] OVL0: SRC=0x%x EXT=0x%x L0(con=0x%x,addr=0x%08x,off=0x%x,sz=0x%x,p=0x%x) "
+            "[OVL] OVL0: EN=0x%x DP=0x%x SRC=0x%x EXT=0x%x L0(con=0x%x,addr=0x%08x,off=0x%x,sz=0x%x,p=0x%x) "
             "L1=0x%08x L2=0x%08x L3(con=0x%x,addr=0x%08x,off=0x%x,sz=0x%x,p=0x%x) EL0=0x%08x\n",
+            mmioRead32(ovl0, kOvlEn), mmioRead32(ovl0, kOvlDatapathCon),
             gOvl0BeforeSrcCon, gOvl0BeforeDatapathExt,
             gOvl0BeforeL0Con, gOvl0BeforeL0Addr, gOvl0BeforeL0Offset, gOvl0BeforeL0SrcSize, gOvl0BeforeL0Pitch,
             gOvl0BeforeL1Addr, gOvl0BeforeL2Addr,
@@ -1282,13 +1285,11 @@ extern "C" void merlinx_present_scanout(void)
         preClrSta = mmioRead32(ovl0, kOvlIntSta);
     }
 
-    /* Program shadow register OVL_L3_ADDR; in video mode OVL0 latches this
-     * atomically at the next VSync/SOF boundary so scanout never tears. */
-    mmioWrite32(ovl0, kOvlL3Addr, static_cast<uint32_t>(targetPa));
-    __asm__ volatile("dsb sy" ::: "memory");
-
-    /* Wait for hardware FME_CPL (bounded to 20 ms > 16.67 ms @ 60 Hz)
-     * before releasing the previous front buffer for the next CPU copy. */
+    /* Wait for hardware FME_CPL (frame scanout complete -> VBlank entry,
+     * bounded to 20 ms > 16.67 ms @ 60 Hz) BEFORE writing OVL_L3_ADDR.
+     * Writing OVL_L3_ADDR during VBlank prevents mid-screen tearing even if
+     * LK/UEFI left DISP_OVL0 in bypass-shadow mode, and still latches cleanly
+     * at the upcoming SOF when shadow registers are enabled. */
     uint64_t t0Abs = 0, t0Ns = 0;
     clock_get_uptime(&t0Abs);
     absolutetime_to_nanoseconds(t0Abs, &t0Ns);
@@ -1315,6 +1316,11 @@ extern "C" void merlinx_present_scanout(void)
             IOSleep(1);
         }
     }
+
+    /* Switch OVL_L3_ADDR strictly inside VBlank now that the previous front
+     * buffer has finished scanning out. */
+    mmioWrite32(ovl0, kOvlL3Addr, static_cast<uint32_t>(targetPa));
+    __asm__ volatile("dsb sy" ::: "memory");
 
     gOvlBackIdx = idx ^ 1U;
     ++gOvlFlipCount;
