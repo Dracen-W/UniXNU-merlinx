@@ -1261,26 +1261,34 @@ extern "C" void merlinx_present_scanout(void)
     volatile uint8_t *ovl0 = gDispsysBase + kMtkOvl0Off;
     const uint32_t idx = gOvlBackIdx & 1U;
     const uint64_t targetPa = gOvlBufPa[idx];
-    const uint32_t syncMask = kOvlIntRegCmt | kOvlIntFmeCpl;
+    /* Wait strictly on FME_CPL (bit 1 = frame scanout complete / VBlank), NOT
+     * REG_CMT (bit 0). On MT6768 OVL0, REG_CMT stays asserted (0x4001) or fires
+     * immediately on shadow register write, causing wait=0us and releasing the
+     * previous front buffer while the panel is still scanning it out. */
+    const uint32_t syncMask = kOvlIntFmeCpl;
 
-    /* Ensure REG_CMT and FME_CPL status bits are enabled in OVL_INTEN, then
-     * clear any stale status before programming OVL_L3_ADDR. */
     const uint32_t inten = mmioRead32(ovl0, kOvlIntEn);
     if ((inten & syncMask) != syncMask) {
         mmioWrite32(ovl0, kOvlIntEn, inten | syncMask);
     }
-    const uint32_t curSta = mmioRead32(ovl0, kOvlIntSta);
-    if (curSta & syncMask) {
-        mmioWrite32(ovl0, kOvlIntSta, curSta & ~syncMask);
-    }
+    /* MediaTek DISP_OVL_INTSTA is W0C (matching Linux mtk_disp_ovl.c writel(0));
+     * clear all stale status bits before programming OVL_L3_ADDR. */
+    mmioWrite32(ovl0, kOvlIntSta, 0U);
     __asm__ volatile("dsb sy" ::: "memory");
+    uint32_t preClrSta = mmioRead32(ovl0, kOvlIntSta);
+    if (preClrSta & syncMask) {
+        /* Defensive fallback if a board revision uses W1C semantics. */
+        mmioWrite32(ovl0, kOvlIntSta, syncMask);
+        __asm__ volatile("dsb sy" ::: "memory");
+        preClrSta = mmioRead32(ovl0, kOvlIntSta);
+    }
 
     /* Program shadow register OVL_L3_ADDR; in video mode OVL0 latches this
      * atomically at the next VSync/SOF boundary so scanout never tears. */
     mmioWrite32(ovl0, kOvlL3Addr, static_cast<uint32_t>(targetPa));
     __asm__ volatile("dsb sy" ::: "memory");
 
-    /* Wait for hardware REG_CMT/FME_CPL (bounded to 18 ms > 16.67 ms @ 60 Hz)
+    /* Wait for hardware FME_CPL (bounded to 20 ms > 16.67 ms @ 60 Hz)
      * before releasing the previous front buffer for the next CPU copy. */
     uint64_t t0Abs = 0, t0Ns = 0;
     clock_get_uptime(&t0Abs);
@@ -1290,7 +1298,7 @@ extern "C" void merlinx_present_scanout(void)
     for (;;) {
         seenSta = mmioRead32(ovl0, kOvlIntSta);
         if (seenSta & syncMask) {
-            mmioWrite32(ovl0, kOvlIntSta, seenSta & ~syncMask);
+            mmioWrite32(ovl0, kOvlIntSta, 0U);
             ++gOvlFlipSyncHits;
             break;
         }
@@ -1298,7 +1306,7 @@ extern "C" void merlinx_present_scanout(void)
         clock_get_uptime(&nowAbs);
         absolutetime_to_nanoseconds(nowAbs, &nowNs);
         waitedUs = (nowNs > t0Ns) ? ((nowNs - t0Ns) / 1000ULL) : 0ULL;
-        if (waitedUs >= 18000ULL) {
+        if (waitedUs >= 20000ULL) {
             ++gOvlFlipTimeouts;
             break;
         }
@@ -1313,9 +1321,9 @@ extern "C" void merlinx_present_scanout(void)
     ++gOvlFlipCount;
     if (gOvlFlipCount == 1U || (gOvlFlipCount % 300U) == 0U) {
         merlinx_usb_log_line(
-            "[OVL] Flip #%u pa=0x%llx sta=0x%x intsta=0x%x wait=%lluus (sync=%u tmo=%u)\n",
+            "[OVL] Flip #%u pa=0x%llx sta=0x%x pre=0x%x intsta=0x%x wait=%lluus (sync=%u tmo=%u)\n",
             gOvlFlipCount, (unsigned long long)targetPa,
-            mmioRead32(ovl0, kOvlSta), seenSta,
+            mmioRead32(ovl0, kOvlSta), preClrSta, seenSta,
             (unsigned long long)waitedUs, gOvlFlipSyncHits, gOvlFlipTimeouts);
     }
 }
