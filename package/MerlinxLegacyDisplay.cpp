@@ -106,7 +106,6 @@ static constexpr uint32_t kMtkOvl02LOff       = 0x0000c000U;
 static constexpr uint32_t kOvlSta             = 0x000U;
 static constexpr uint32_t kOvlIntEn           = 0x004U;
 static constexpr uint32_t kOvlIntSta          = 0x008U;
-static constexpr uint32_t kOvlIntRegCmt       = (1U << 0);
 static constexpr uint32_t kOvlIntFmeCpl       = (1U << 1);
 static constexpr uint32_t kOvlSrcCon          = 0x02cU;
 
