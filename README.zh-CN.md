@@ -9,30 +9,27 @@
 **小米 Redmi Note 9（`merlinx`，MediaTek MT6768 / Helio G85）** 的 UniXNU 设备仓库，当前默认分支适配目标为 **iPhone X（`iPhone10,6`，`d221ap`）iOS 16.7.16（`20H392`，XNU `8796.141.3`，Darwin `22.6.0`）**。
 
 > **分支说明：** 默认 `iOS` 分支为当前活跃的 iOS 16.7.16（`20H392`）移植。如需查看早期的 iPadOS 17.7.11（`21H461`）基线，请切换到 [`ipados-stable-version`](https://github.com/Dracen-W/UniXNU-merlinx/tree/ipados-stable-version) 分支。
->
-> **文档维护范围说明：** 本次仅同步更新 **`UniXNU-merlinx`（主设备仓库）** 的文档与现况；其余关联/子模块仓库（`UniXNU-MT6768-common`、`NativeEmmc`、`Mali-G52`、`MaliMetal`、`FocalTechTouch-FT8719`、`uefi-merlinx`）的文档**亟待更新**，将在后续阶段统一补齐，暂未改动。
 
-## 当前真机进度（iOS 16.7.16 `20H392`，诚实状态）
+## 当前真机进度（iOS 16.7.16 `20H392` — Step 3c 已完成）
 
 | 子系统 | 状态 | 真机实测现状 |
 | --- | --- | --- |
-| 启动链（`uefi-merlinx` + `DarwinBoot`） | 已真机验证 | 从 `p33` 引导 8 核 XNU `8796.141.3`（`boot.img` 必须 `<= 64 MiB`；BL 拒绝 `fastboot boot`，需 `fastboot flash boot`）。 |
-| CPU（`SMP` + `PAN`） | 已真机验证 | `smp=1 cpus=8`（6×A55 + 2×A75，ARMv8.2 非 PAC，4 KiB 页），已启用原生 PAN。XNU 大小核 AMP 双集群调度（`__ARM_AMP__`）尚未启用。 |
-| 存储（`NativeEmmc`） | 已真机验证 | 8-bit DDR eMMC 5.1，DMA 约 41.2 MB/s；OS、SystemOS cryptex 与可写 Data 正常挂载。提交 `e48b9e2` 已移除导致初版 Phase 1 DVFS（`99d4fed`）开机变慢的 `IOSleep(1)` 轮询阻塞。 |
-| 内存 / Jetsam | 已真机验证 | `owned_memory_size = 1792 MiB`，加入 `jetsam_memlimit_floor_mb=256` 后 `mediaserverd` 等核心守护进程稳定存活，不再触发 Jetsam 批杀（`20638e5` / `a863273` 验证）。 |
-| 显示（`NativeLegacyDisplay`） | 已真机验证 | MT6768 OVL0 扫描对齐（1080×2340），可进入锁屏、桌面及应用。应用界面仍存在间歇性卡顿（列为 Step 3 重点）。 |
-| GPU（`Mali-G52` + `MaliMetal`） | 已真机验证（部分） | `GPU_ID 0x74021000`，`M1/M2` ABI 验证通过，iOS 16 GPU 合成已跑通；帧节奏与 Mali Job 中断极性（`intpol`）优化留待 Step 3。 |
-| 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 真机测试中（`b7cd252`） | SPI0 固件加载（`stage 3/3 err 0`）与常规点按/滑动可用；针对 iPhone X 全面屏底部 Home Indicator / 多任务手势的修复（`Touch Valid` + `FromEdgeTip` hook）已在 `b7cd252` 合入，正在真机测试。 |
-| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 真机测试中（`e48b9e2`） | Phase 1 CPU/GPU/eMMC DVFS 与 MT6358 PMIC 压差追踪已在 `99d4fed` 跑通；`e48b9e2` 调整为开机全速拉满至 `DISP FRAME 1 + 15s` 并接入触摸提频。温控与能效细调留待 Phase 2。 |
-| 音频与音量 HUD | 待实现 | 实体按键 HID 通路正常，但控制中心音量条拉不动——原因是 `mediaserverd` 尚无可用的 CoreAudio 输出路由（缺少 `Speaker`/`Hawking`/`Codec` 音频插件）。 |
-| Wi-Fi / 蓝牙 / 电池 / 基带 | 待实现 | 尚未进入开发阶段；`docs/` 下对应的上游通用参考文档已刻意保留供后续参考。 |
+| 启动链（`uefi-merlinx` + `DarwinBoot`） | 已真机验证（`4d3a665`） | 从 `p33` 引导 8 核 XNU `8796.141.3`（`boot.img` 必须 `<= 64 MiB`；BL 拒绝 `fastboot boot`，需 `fastboot flash boot`）。 |
+| CPU（`AMP 6E+2P` + `PAN`） | 已真机验证（`a237899`） | `__ARM_AMP__=1` 大小核双集群调度（6×Cortex-A55 + 2×Cortex-A75，ARMv8.2 非 PAC，4 KiB 页），`armcpu-edge=1`、`armcpu-self-ipi=1`（0 次 IPI panic），原生 PAN 开启。 |
+| 内存 / Jetsam | 已真机验证（`4d932e5`） | **3 GiB 可用内存**（`uefi-merlinx@4d3a665` + `4d932e5`），配合 `jetsam_memlimit_floor_mb=256`，340 秒以上交互运行 0 次 SpringBoard Respring。 |
+| 存储（`NativeEmmc`） | 已真机验证（`5f489a0`） | 8-bit DDR eMMC 5.1，DMA 约 41.2 MB/s；OS、SystemOS cryptex 与持久化 Data 正常挂载，已移除 `IOSleep(1)` 轮询阻塞（`5f489a0`）。 |
+| 显示（`NativeLegacyDisplay` + OVL0） | 已真机验证（`a237899`） | MT6768 OVL0 硬件双缓冲（`buf0=0x7d784000`、`buf1=0x7e140000`，Write-then-Wait `FME_CPL`）+ `gpuWrote()` GPU fence 同步（`sync=600 tmo=0`、`gpu_waits=436/600`）。**零画面撕裂**，锁屏、桌面、图标缩放动画与多任务切换正常渲染。 |
+| GPU（`Mali-G52` + `MaliMetal`） | 已真机验证（`a8efb46` / `763ffaa`） | `GPU_ID 0x74021000`，MT6768 `intpol` `INTID 308` 中断唤醒（`5c802ca`）、显示层全局 fence 同步（`cd31fe9`/`a8efb46`），以及 `purgeHold` + `IOSurface` usecount + `shadow_splice` 修复（`d722306`/`f02d274`/`763ffaa`），实现 **0 Respring**。 |
+| 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 已真机验证（`b7cd252`） | SPI0 固件加载（`stage 3/3 err 0`、`id8719 ver10`）、实时多点触控（`FTS-HID`）以及 iPhone X 底部 Home Indicator / 多任务边缘手势（`Touch Valid` + `FromEdgeTip` `0x800` hook）。中断推送留待 Step 4。 |
+| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 已真机验证（Phase 1） | CPU/GPU/CCI DVFS 与 MT6358 PMIC 压差追踪、开机全速保持（`DISP FRAME 1 + 15s`）与触摸提频已跑通。**Step 4 重点**：修复 GPU 触摸提频停在 `586 MHz` 未拉升至 `850 MHz` 的问题；温控与休眠留待 Phase 2。 |
+| USB 双向通道与背光 | 计划中（Step 4） | Mode A MUSB EP0 日志/命令通道可用（`merlinx_usb_log.py`）；CDC-ECM / `usbmuxd` 双向通道与屏幕背光控制排入 Step 4。 |
+| 音频与音量 HUD | 计划中（Step 4） | 实体按键 HID 通路正常，但因缺少 CoreAudio `AudioServerPlugIn`（`Speaker`/`Hawking`/`Codec`），`mediaserverd` 仍会周期性退出（`R1:7`）且控制中心音量条不可拖动。 |
+| Wi-Fi / 蓝牙 / 电池 / 基带 | 计划中 | 尚未进入开发阶段；`docs/` 下对应的上游通用参考文档已刻意保留供后续参考。 |
 
-## 文档导航（按主题拆分）
+## 文档导航
 
-仓库文档已按“当前阶段 / 技术痛点 / 历史归档”清晰拆分：
-
-- **[当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)** — 按 commit 记录的真机里程碑（`a863273` / `99d4fed` / `e48b9e2` / `b7cd252`）、分步推进路线（Step 1–4）及各子模块文档待更新清单。
-- **[iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — `20H392` 阶段实测踩坑与根因分析（`datamigrator` 卡死、Jetsam 内存底线、eMMC `IOSleep` 拖慢开机、MT6358 压差约束、全面屏手势、界面卡顿、音量 HUD 路由等）。
+- **[当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)** — 截至 Step 3c（`a237899`）的真机验证里程碑与 Step 4 推进计划。
+- **[iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — `20H392` 阶段实测踩坑与根因分析（`datamigrator`、Jetsam、eMMC 阻塞、MT6358 压差、全面屏手势、AMP `self-ipi`、OVL0 VBlank + GPU fence 撕裂、`shadow_splice` `SIGSEGV`、GPU 提频 `586 MHz` 上限、音量 HUD 路由等）。
 - **[iPadOS 17.7.11 早期移植归档（`docs/merlinx/bringup-quirks-and-pitfalls.md`）](docs/merlinx/bringup-quirks-and-pitfalls.md)** — 早期 iPadOS 17.7.11（`21H461`）阶段的完整踩坑历史记录。
 - **[机器可读适配记录（`porting.toml`）](porting.toml)** — 供上游 `UniXNU/UniXNU` 官方文档站同步使用的结构化记录（已通过 `porting-record.py` 校验）。
 
@@ -54,12 +51,12 @@
 | --- | --- | --- |
 | [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU) | 上游 UniXNU 框架、构建工具链、OS 配置与通用 ARM64 驱动（`ArmCpu`、`ArmDTPlatform`、`DarwinBoot`、`GopFramebuffer`、`XnuPrelink` 等） | 上游维护 |
 | [Dracen-W/UniXNU-merlinx](https://github.com/Dracen-W/UniXNU-merlinx) | Redmi Note 9（`merlinx`）主设备仓库（**本仓库**） | **已更新** |
-| [Dracen-W/UniXNU-MT6768-common](https://github.com/Dracen-W/UniXNU-MT6768-common) | MT6768 SoC 共享配置、`power/` DVFS 核心与平台支持 | 亟待更新（暂未改动） |
-| [Dracen-W/uefi-merlinx](https://github.com/Dracen-W/uefi-merlinx) | `merlinx` UEFI 固件（`Mu-Silicium` 分支）与 BootShim | 亟待更新（暂未改动） |
-| [Dracen-W/NativeEmmc](https://github.com/Dracen-W/NativeEmmc) | 原生 eMMC 5.1 存储驱动（`drivers/NativeEmmc`） | 亟待更新（暂未改动） |
-| [Dracen-W/Mali-G52](https://github.com/Dracen-W/Mali-G52) | Mali-G52 r1 MC2 内核态 GPU 驱动（`drivers/MaliG52`） | 亟待更新（暂未改动） |
-| [Dracen-W/MaliMetal](https://github.com/Dracen-W/MaliMetal) | Mali-G52 用户态 Metal / `metal2vulkan` 前端（`drivers/MaliMetal`） | 亟待更新（暂未改动） |
-| [Dracen-W/FocalTechTouch-FT8719](https://github.com/Dracen-W/FocalTechTouch-FT8719) | FocalTech FT8719 SPI0 触摸驱动（`drivers/FocalTechTouch`） | 亟待更新（暂未改动） |
+| [Dracen-W/UniXNU-MT6768-common](https://github.com/Dracen-W/UniXNU-MT6768-common) | MT6768 SoC 共享配置、`power/` DVFS 核心与平台支持 | **已更新** |
+| [Dracen-W/uefi-merlinx](https://github.com/Dracen-W/uefi-merlinx) | `merlinx` UEFI 固件（`Mu-Silicium` 分支，3 GiB 内存）与 BootShim | **已更新** |
+| [Dracen-W/NativeEmmc](https://github.com/Dracen-W/NativeEmmc) | 原生 eMMC 5.1 存储驱动（`drivers/NativeEmmc`） | **已更新** |
+| [Dracen-W/Mali-G52](https://github.com/Dracen-W/Mali-G52) | Mali-G52 r1 MC2 内核态 GPU 驱动（`drivers/MaliG52`） | **已更新** |
+| [Dracen-W/MaliMetal](https://github.com/Dracen-W/MaliMetal) | Mali-G52 用户态 Metal / `metal2vulkan` + PanVK 图形栈（`drivers/MaliMetal`） | **已更新** |
+| [Dracen-W/FocalTechTouch-FT8719](https://github.com/Dracen-W/FocalTechTouch-FT8719) | FocalTech FT8719 SPI0 触摸驱动（`drivers/FocalTechTouch`） | **已更新** |
 
 ## 许可证
 

@@ -40,14 +40,14 @@
   3. 缺少 `DigitizerCollectionDispatch = true` 以及 `SurfaceWidth` / `SurfaceHeight` 几何属性。
 - **修复（Step 2 / `b7cd252`）**：修复 `Touch Valid` 标志、补齐属性，并通过 `20H392` 实测校验的 `IOHIDEventDriver::dispatchEvent` vtable slot `198`（`+0x630`）在边缘起手时设置 `0x800` 标志。
 
-## 6. 应用界面卡顿（待 Step 3 解决）
+## 6. Step 3c 根因复盘：AMP IPI、画面撕裂与 Respring（已解决）
 
-当前已定位出 4 个主要瓶颈，计划在 Step 3 逐项治理：
-
-1. **未启用 XNU AMP 大小核调度**：目前 6×A55 与 2×A75 仍按同构 SMP 调度，前台 UI 线程容易落到 A55 小核，需要启用 `__ARM_AMP__=1` 将前台 UI/渲染线程优先引导至 2×A75。
-2. **显示帧节奏与缓冲深度**：尚未开启 `vsync-fixed=1` 与足够的交换队列深度（`>= 2`）及 `CAMetalLayer maximumDrawableCount >= 3`，加上 GPU 完成回调 fence watcher 线程优先级未继承请求线程 QoS。
-3. **Mali-G52 Job 中断极性**：MT6768 的 Mali Job IRQ（SPI 276）为低电平有效，需要在 `intpol`（`0x0c53a650`）翻转极性以消除轮询延迟。
-4. **触摸上报方式**：当前仍以轮询为主，后续改为中断驱动推送可进一步降低跟手延迟。
+1. **AMP 大小核 `wait_while_equals32` IPI panic**：启用 `__ARM_AMP__=1`（6×A55 + 2×A75）并开启 `armcpu-spi-ipi=1` 后，跨核 IPI 偶发超时 panic。在 `board.toml` 中切换为 **`armcpu-self-ipi=1`**（`ddca717`）后彻底消除（0 panic）。
+2. **顽固画面撕裂（双重根因叠加）**：
+   - **主因（GPU/CPU `IOSurface` 竞态）**：iOS `backboardd` 在 Metal command buffer 进入 `scheduled`（而非 Mali-G52 完成渲染）时就提交 `IOMobileFramebufferSwapSubmit`。此前 CPU 拷贝路径从未调用 `gpuWrote()`，且 `Mali-G52` 未导出全局 fence 钩子，导致 CPU 把半渲染帧直接拷入 OVL0。修复：在 `Mali-G52` 导出 `native_adreno_fences`（`cd31fe9`）与 `native_adreno_fences_detail`（`a8efb46`，避免被 `MerlinxStubs.c` 弱符号返回 `0` 遮蔽），并在 `NativeLegacyDisplay` 拷贝前检查 `gpuWrote(request)`（`126f907`/`a237899`）。
+   - **次因（OVL0 VBlank 窗口过冲）**：MT6768 OVL0 运行在 shadow register 模式（`OVL_EN=0x1`，SOF 锁存新地址）。先等 VBlank 再写地址会因 `IOSleep(1)`（~1 ms）越过仅 ~0.15–0.30 ms 的 VBlank 窗口而落入活跃扫描期（`sta=0x1e`）。修复：恢复 **Write-then-Wait**（先写 `OVL_L3_ADDR` 再等 `FME_CPL`），真机实测 `sync=600 tmo=0`、`gpu_waits=436/600`，画面零撕裂。
+3. **SpringBoard 多任务 `SIGSEGV` Respring**：在修复 `purgeHold:NO` 配对泄漏（`MaliMetal@d722306`）与 `IOSurface` usecount 锁页（`MaliMetal@f02d274`）后，非 64 字节行对齐的 `IOSurface`（如 `756×1638` 多任务卡片，`bytesPerRow = 3024`）仍会触发 `metal2vulkan` 异步 CPU `shadow_splice`（`MergeDrain::run -> store_differing`）访问已解映射 VA 崩溃。通过 `patches/metal2vulkan/0001-ios-disable-host-shadow-splice.patch`（`MaliMetal@763ffaa`）将其留在 GPU `ShadowMerge` 路径后实现 **0 Respring**。
+4. **剩余动画卡顿（Step 4a 目标）**：最新 340 秒真机日志显示，在高频触摸与动画期间，CPU 已正常拉满至 `A75=2000 MHz` / `A55=1700 MHz`，但 **GPU DVFS 仅停留在 `586 MHz`（全程仅 7 次切频）** 而未回升至 `850 MHz`，导致 `gpu_waits` 峰值飙到 `75–203 ms`。将在 Step 4a 配合中断推送触摸与 `cs-lazy=1` 一并优化。
 
 ## 7. 控制中心音量条无法拖动（音频路由缺失，待 Step 4 解决）
 

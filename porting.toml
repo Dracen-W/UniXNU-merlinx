@@ -6,7 +6,7 @@ soc = "MT6768"
 os_profile = "ios-16.7.16-20H392"
 # Related repositories (rendered by the device documentation workflow):
 #   UniXNU-merlinx, uefi-merlinx, UniXNU-MT6768-common, NativeEmmc, Mali-G52, MaliMetal
-summary = "Redmi Note 9 (merlinx, MT6768) iOS 16.7.16 (20H392, iPhone10,6) bring-up: boots 8-core XNU-8796 from p33 through UEFI, NativeEmmc (DMA 41.2 MB/s), NativeLegacyDisplay (1080x2340 Lock Screen, Home Screen and apps), FocalTech FT8719 SPI0 touch, Mali-G52 + MaliMetal GPU compositing, jetsam_memlimit_floor_mb=256 (mediaserverd stable), and Phase 1 MT6768/MT6358 DVFS. Step 1 (boot full-speed hold, eMMC no-sleep poll, touch boost) and Step 2 (iPhone X bottom-edge gesture fix) are built and under hardware test; App UI stutter (AMP/vsync/Mali IRQ), audio/volume HUD, Wi-Fi, Bluetooth, and battery remain pending. Submodule docs are pending update."
+summary = "Redmi Note 9 (merlinx, MT6768) iOS 16.7.16 (20H392, iPhone10,6) bring-up: Step 3c hardware-verified with 3 GiB RAM, 8-core AMP 6E+2P (__ARM_AMP__=1, armcpu-self-ipi=1, 0 panics), NativeEmmc (DMA 41.2 MB/s, no-sleep poll), MT6768 OVL0 hardware double-buffered VSync + Mali-G52 GPU fence sync (0 tearing), Mali-G52 intpol INTID 308 IRQ + MaliMetal 0-Respring stability (purgeHold/IOSurface/shadow_splice), FocalTech FT8719 SPI0 touch with iPhone X edge gestures, and Phase 1 MT6768/MT6358 DVFS. Step 4 targets GPU DVFS 850 MHz boost tuning, IRQ-pushed touch, cs-lazy=1, USB CDC-ECM/usbmuxd, CoreAudio/Volume HUD, backlight, Phase 2 thermal/sleep, and Wi-Fi/BT/battery."
 repositories = [
   { name = "UniXNU-merlinx", url = "https://github.com/Dracen-W/UniXNU-merlinx", role = "device" },
   { name = "uefi-merlinx", url = "https://github.com/Dracen-W/uefi-merlinx", role = "firmware" },
@@ -53,7 +53,7 @@ evidence = [
 
 [[area]]
 id = "cpu"
-status = "implemented"
+status = "device-verified"
 components = ["ArmCpu"]
 paths = ["configs/merlinx_defconfig", "patches/xnu/native-smp-secondary.patch", "patches/xnu/architectural-timer-entry.patch"]
 inputs = ["MT6768 CPU affinities, GIC and the ARM generic timer."]
@@ -69,7 +69,7 @@ evidence = [
 
 [[area]]
 id = "memory"
-status = "implemented"
+status = "device-verified"
 components = ["ArmDTPlatform"]
 paths = ["scripts/make-merlinx-adt.py", "dts/merlinx.dts", "configs/merlinx_defconfig"]
 inputs = ["4 GiB DRAM, the owned memory window and the firmware framebuffer reservations."]
@@ -102,7 +102,7 @@ evidence = [
 
 [[area]]
 id = "display"
-status = "implemented"
+status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["patches/xnu/offline-owner-systemos-mount.patch", "scripts/xnu-panic-screen.c", "configs/merlinx_defconfig", "package/MerlinxLegacyDisplay.cpp", "scripts/build-gop-legacy-display.py"]
 inputs = ["The UEFI GOP framebuffer at 1080x2340 and the panning offset observed on the panel."]
@@ -110,15 +110,15 @@ configuration = ["The legacy display provider keeps the GOP framebuffer for pani
 procedure = ["Flash a diagnostic image and read the status lines from the panel."]
 findings = ["OVL0 starts with SRC=0x9, i.e. L0 (the LK splash at 0x7cdb0000) and L3 (the real foreground framebuffer) are both enabled. Forcing SRC_CON=1 disabled the working L3 and turned the panel black right after the colour bars, so the provider now leaves the layer set alone, takes L3_ADDR as the scanout base, aligns its offset to the XNU framebuffer and wipes L0 to opaque black. The ~1 cm vertical offset and the LK OEM/Android logo are gone, and a BOOT 0-100% bar above the framebuffer tracks ROOT, VOL, CACHE, LAUNCHD and the first SpringBoard frame."]
 completion = ["The kernel console is visible, userland presentation reaches the Lock Screen and the panel scans the framebuffer without an offset."]
-limits = ["Userland Metal/GPU composition is not implemented; SpringBoard renders through the legacy provider. Backlight control is not wired. CPU/CCI PLL boost on MT6768 + MT6358 requires raising VSRAM_PROC11/12 and VPROC11/12 via PWRAP WACS2 (0xc20) before writing ARMPLL_L_CON1 (0x20c) and ARMPLL_LL_CON1 (0x21c)."]
-next_action = ["Keep the OVL layer inspection read-only apart from the foreground address, verify 2.0 GHz / 1.7 GHz CPU boost and fast eMMC PIO on hardware, and add backlight control."]
+limits = ["Backlight control is not yet wired; display scanout still uses CPU copy into OVL0 double buffers synchronized via NativeMali GPU fences (zero tearing verified: sync=600 tmo=0, gpu_waits=436/600)."]
+next_action = ["Add panel backlight control and investigate GPU DVFS 850 MHz boost scaling to reduce gpu_waits latency spikes in Step 4."]
 evidence = [
   { kind = "source", reference = "patches/xnu/offline-owner-systemos-mount.patch", result = "The GOP status lines and panic screen are linked into the kernel." },
 ]
 
 [[area]]
 id = "input"
-status = "implemented"
+status = "device-verified"
 components = ["FocalTechTouch"]
 paths = ["drivers/FocalTechTouch/**", "package/**", "scripts/**", "dts/**"]
 inputs = ["FocalTech FT8719 on SPI0 CS0 (GPIO85..88, reset GPIO92, IRQ GPIO1), Xinli panel firmware and PMIC/GPIO keys."]
@@ -126,15 +126,15 @@ configuration = ["drivers/FocalTechTouch is registered as a submodule and built 
 procedure = ["Boot with fts-touch=3 and sheng-touch-hid=1, inspect [FTS-HW] and [FTS-HID] lines over USB serial or run the touch USB command, and test touch gestures on Lock Screen."]
 findings = ["The FT8719 SPI protocol, Xinli PRAM firmware download and 10-contact seqlock snapshot bridge into IOHIDDevice (NativeHidInput) for backboardd."]
 completion = ["Touch or buttons produce stable HID events in userland."]
-limits = ["Real-hardware touch coordinate orientation and latency remain to be confirmed on the phone."]
-next_action = ["Verify FT8719 firmware download and Lock Screen swipe-to-unlock on hardware."]
+limits = ["Touch reporting currently polls the FT8719 snapshot; pure IRQ-pushed delivery via GPIO1 EINT is scheduled for Step 4."]
+next_action = ["Switch FocalTechTouch to IRQ-pushed delivery via fts_board_irq_wait to reduce touch-to-display latency."]
 evidence = [
   { kind = "source", reference = "https://github.com/Dracen-W/FocalTechTouch-FT8719/blob/main/FtsProbe.cpp", result = "Staged FT8719 SPI probe, firmware loader and HID contact snapshot are wired to the board SPI0 and NativeHidInput bridge." },
 ]
 
 [[area]]
 id = "gpu"
-status = "implemented"
+status = "device-verified"
 components = ["MaliG52", "MaliMetal"]
 paths = ["components.toml", "drivers/MaliG52/**", "drivers/MaliMetal/**", "scripts/build-mali-g52.py", "scripts/make-merlinx-adt.py", "patches/xnu/native-mali-personality.patch", "board.toml", "configs/merlinx_defconfig"]
 inputs = ["Mali-G52 r1p0 at 0x13040000, MT6358 VGPU/VSRAM via pwrap WACS2, and the SPM, INFRACFG, topckgen and mfgcfg clock and power windows.", "NativeMali fixed external-method ABI and the MaliMetal MM3 pan_kmod seam."]
@@ -142,8 +142,8 @@ configuration = ["MaliG52 is selected by board.toml and components.toml. The ker
 procedure = ["Build the kernel, build a payload with the Mali diagnostic image, flash it to p33 and read the MALI status lines through the GOP framebuffer.", "For the userland path, build PanVK with the MaliMetal patch series and open the NativeMali service from the MaliMetal bundle."]
 findings = ["Mali-G52 kernel service (849 MHz, M2/M3/M4/M6 writes) and MaliMetal are confirmed working on iPadOS 17.7.11 (not yet fully stress-tested).", "On iOS 16.7.16 (20H392), Mali-G52 boots cleanly (GPU_ID 0x74021000, MALI M1 QUERY OK, MALI M2 INFO OK) for mediaserverd and backboardd.", "Root-caused iOS 16 ERR0_null in MaliMetal NativeBridgeMetalFrontend.mm (hardcoded 536-byte iPadOS 17 _MTLDevice size assert) and parameterized it via CONFIG_XNU_DW_MALIMETAL_MTLDEVICE_SIZE=0."]
 completion = ["M2 completes, GPU_ID reads 0x70021000 with the expected feature and present masks, and a bounded GPU submission returns a completed fence."]
-limits = ["The kernel path is confirmed through reset and MMU setup, but no job/fence has completed. The NativeMali IOUserClient and service are not installed in the current boot image, so MM4 cannot create a PanVK device on hardware. PanVK's 144 MB JM indirect buffer also exceeds the current 128 MB NativeMali per-BO limit. Userland display remains at IOMFB_FDR_loader exit 1."]
-next_action = ["Build and install the NativeMali IOUserClient, lower or extend the PanVK indirect allocation, cross-build the target PanVK dylib, then run one bounded PanVK job and record its fence."]
+limits = ["GPU DVFS currently caps at 586 MHz under touch boost instead of ramping to 850 MHz; post-GPU invalidateForCpu audit and on-demand/purgeable BO backing remain for Step 4."]
+next_action = ["Fix GPU DVFS 850 MHz boost scaling in Step 4a, audit non-coherent GPU-to-CPU cache invalidation, and evaluate AdrenoMetal upstream migration."]
 evidence = [
   { kind = "source", reference = "https://github.com/Dracen-W/Mali-G52/blob/main/xnu/NativeMaliGpuService.cpp", result = "The IOKit service matches the ADT Mali node, maps the GPU and power windows and exposes the diagnostic stages." },
   { kind = "source", reference = "components.toml", result = "The MaliG52 component pins revision be5ed4437fed98def5b9e392f9fa4da790b341e1 and the M2/M3/M4/M6 build recipe." },
