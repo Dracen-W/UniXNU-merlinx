@@ -457,7 +457,7 @@ class NativeHidInput : public IOHIDDevice {
         gHidLastKr = result;
         if (result == kIOReturnSuccess) {
             uint32_t n = __atomic_fetch_add(&gHidDispatched, 1U, __ATOMIC_RELAXED) + 1U;
-            if (n <= 10 || activeCount == 0 || (n % 30U) == 0) {
+            if (n <= 3 || (n % 500U) == 0) {
                 merlinx_usb_log_line(
                     "[FTS-HID] rpt#%u kr=0x%x active=%u slots=%u flags=0x%02x xy=(%u,%u)\n",
                     n,

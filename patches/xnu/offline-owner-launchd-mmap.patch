@@ -1,25 +1,14 @@
 diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
-index 7238dd8..107672a 100644
+index 7238dd8..b15e9c2 100644
 --- a/bsd/kern/kern_mman.c
 +++ b/bsd/kern/kern_mman.c
-@@ -203,6 +203,10 @@ mmap(proc_t p, struct mmap_args *uap, user_addr_t *retval)
- 	int error = 0;
- 	int fd = uap->fd;
- 	int num_retries = 0;
-+	if (p->p_pid == 1) {
-+		extern void native_gop_text(unsigned line, const char *text);
-+		native_gop_text(11, "MMAP");
-+	}
- 
- 	/*
- 	 * Note that for UNIX03 conformance, there is additional parameter checking for
-@@ -969,6 +973,10 @@ bad:
+@@ -969,6 +969,10 @@ bad:
  		fp_drop(p, fd, fp, 0);
  	}
  
-+	if (p->p_pid == 1) {
++	if (p->p_pid == 1 && error != 0) {
 +		extern void native_gop_text(unsigned line, const char *text);
-+		native_gop_text(11, error ? "MMAP-ERR" : "MMAP-OK");
++		native_gop_text(11, "MMAP-ERR");
 +	}
  	KERNEL_DEBUG_CONSTANT((BSDDBG_CODE(DBG_BSD_SC_EXTENDED_INFO, SYS_mmap) | DBG_FUNC_NONE), fd, (uint32_t)(*retval), (uint32_t)user_size, error, 0);
  #if XNU_TARGET_OS_OSX
