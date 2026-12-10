@@ -37,12 +37,13 @@ index 1750d3a..eb007c8 100644
     if (is_fatal) {                                                      \
  	   (p)->p_memstat_state |= P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL;   \
     } else {                                                             \
-@@ -1461,6 +1476,12 @@ memorystatus_init(void)
+@@ -1461,6 +1476,13 @@ memorystatus_init(void)
  	}
  #endif
  
 +	/* Optional floor (MB) for fatal per-process jetsam limits (e.g. in-process Mali/Panfrost shader compile). */
-+	if (!PE_parse_boot_argn("jetsam_memlimit_floor_mb", &jetsam_memlimit_floor_mb, sizeof(jetsam_memlimit_floor_mb)) ||
++	if ((!PE_parse_boot_argn("jfloor", &jetsam_memlimit_floor_mb, sizeof(jetsam_memlimit_floor_mb)) &&
++	     !PE_parse_boot_argn("jetsam_memlimit_floor_mb", &jetsam_memlimit_floor_mb, sizeof(jetsam_memlimit_floor_mb))) ||
 +	    jetsam_memlimit_floor_mb < 0) {
 +		jetsam_memlimit_floor_mb = 0;
 +	}
