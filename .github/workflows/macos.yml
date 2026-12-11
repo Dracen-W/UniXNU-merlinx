@@ -210,6 +210,27 @@ jobs:
           fi
           if [ -n "$gpu_addon_url" ]; then
             curl -fsSL --retry 3 "$gpu_addon_url" -o "$RUNNER_TEMP/gpu.addon"
+          fi
+          audio_src="package/MerlinxAudioPlugin.c"
+          audio_plist="package/MerlinxAudioDriver-Info.plist"
+          audio_inc="package"
+          if [ ! -f "$audio_src" ] && [ -f "device/package/MerlinxAudioPlugin.c" ]; then
+            audio_src="device/package/MerlinxAudioPlugin.c"
+            audio_plist="device/package/MerlinxAudioDriver-Info.plist"
+            audio_inc="device/package"
+          fi
+          if [ -f "$audio_src" ] && [ -f "$audio_plist" ]; then
+            audio_dir="out/merlinx/audio_hal/MerlinxAudio.driver"
+            mkdir -p "$audio_dir"
+            xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -bundle -O2               -Wall -Wextra -Werror -I "$audio_inc" "$audio_src"               -framework CoreFoundation -framework IOKit -o "$audio_dir/MerlinxAudio"
+            cp "$audio_plist" "$audio_dir/Info.plist"
+            codesign --force --sign - --pagesize 4096 --identifier org.dracen.MerlinxAudioDriver "$audio_dir/MerlinxAudio"
+            if [ ! -f "$RUNNER_TEMP/gpu.addon" ]; then
+              python3 -c 'import struct, sys; open(sys.argv[1], "wb").write(b"NGPUADD2" + struct.pack("<IIQ", 0, 0, 24))' "$RUNNER_TEMP/gpu.addon"
+            fi
+            python3 scripts/addon-add-dir.py "$RUNNER_TEMP/gpu.addon" "$RUNNER_TEMP/gpu.addon" audio_hal out/merlinx/audio_hal
+          fi
+          if [ -f "$RUNNER_TEMP/gpu.addon" ]; then
             if [ -f "$RUNNER_TEMP/trustcache" ]; then
               python3 - "$RUNNER_TEMP/gpu.addon" "$RUNNER_TEMP/trustcache" <<'PY'
               import re, struct, subprocess, sys, tempfile, zlib
@@ -319,6 +340,7 @@ jobs:
             out/merlinx/**/kernel/kernel.macho
             out/merlinx/**/payload/payload.img
             out/merlinx/**/boot/boot.img
+            out/merlinx/audio_hal/MerlinxAudio.driver/**
           if-no-files-found: ignore
           retention-days: 7
 

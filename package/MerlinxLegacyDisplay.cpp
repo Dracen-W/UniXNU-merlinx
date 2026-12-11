@@ -25,6 +25,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include "MerlinxButtons.h"
+#include "MerlinxAudio.h"
 
 extern "C" {
 #include "FtsBoard.h"
@@ -1751,6 +1752,7 @@ static void merlinxStartHidAndTouchThread(void *, wait_result_t)
             decorateDigitizerHierarchy(hid, 4);
             merlinx_usb_log_line("[FTS-HID] Published NativeHidInput=%p on parent=%p\n", hid, parent);
             merlinx_buttons_start();
+            merlinx_audio_start();
         } else if (hid) {
             hid->release();
         }
