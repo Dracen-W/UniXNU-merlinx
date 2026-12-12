@@ -24,6 +24,7 @@ enum {
     MERLINX_AUDIO_SEL_STOP         = 1, /* in: none */
     MERLINX_AUDIO_SEL_SET_VOLUME   = 2, /* in: [volume_q16 (0..65536), muted (0/1)] */
     MERLINX_AUDIO_SEL_GET_POSITION = 3, /* out: [hw_frame_pos, host_time_ticks, running, hw_flags] */
+    MERLINX_AUDIO_SEL_LOG_UNKNOWN  = 4, /* in: [obj, selector, scope, op] */
 };
 
 /* Route bitmask */

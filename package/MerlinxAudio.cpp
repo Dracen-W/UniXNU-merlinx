@@ -852,6 +852,25 @@ IOReturn MerlinxAudioUserClient::externalMethod(uint32_t selector,
         }
         return kr;
     }
+    case MERLINX_AUDIO_SEL_LOG_UNKNOWN: {
+        uint32_t obj = (args->scalarInputCount >= 1U) ? static_cast<uint32_t>(args->scalarInput[0]) : 0U;
+        uint32_t sel = (args->scalarInputCount >= 2U) ? static_cast<uint32_t>(args->scalarInput[1]) : 0U;
+        uint32_t sc  = (args->scalarInputCount >= 3U) ? static_cast<uint32_t>(args->scalarInput[2]) : 0U;
+        uint32_t op  = (args->scalarInputCount >= 4U) ? static_cast<uint32_t>(args->scalarInput[3]) : 0U;
+        if (merlinx_usb_log_line) {
+            char c0 = static_cast<char>((sel >> 24) & 0xFFU);
+            char c1 = static_cast<char>((sel >> 16) & 0xFFU);
+            char c2 = static_cast<char>((sel >> 8) & 0xFFU);
+            char c3 = static_cast<char>(sel & 0xFFU);
+            if (c0 < 32 || c0 > 126) c0 = '.';
+            if (c1 < 32 || c1 > 126) c1 = '.';
+            if (c2 < 32 || c2 > 126) c2 = '.';
+            if (c3 < 32 || c3 > 126) c3 = '.';
+            merlinx_usb_log_line("[AUDIO] unk op=%u obj=%u sel='%c%c%c%c'(0x%08x) sc=0x%08x\n",
+                                 op, obj, c0, c1, c2, c3, sel, sc);
+        }
+        return kIOReturnSuccess;
+    }
     default:
         return kIOReturnUnsupported;
     }
