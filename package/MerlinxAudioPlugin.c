@@ -8,6 +8,8 @@
 #include <mach/mach_time.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +54,7 @@ typedef int32_t  OSStatus;
 #define kAudioHardwareIllegalOperationError     0x6E6F7065 /* 'nope' */
 #define kAudioHardwareBadObjectError            0x216F626A /* '!obj' */
 #define kAudioHardwareUnsupportedOperationError 0x756E6F70 /* 'unop' */
+#define kAudioDeviceUnsupportedFormatError      0x21646174 /* '!dat' */
 
 #define kAudioObjectUnknown                     0U
 #define kAudioObjectPlugInObject                1U
@@ -105,8 +108,15 @@ typedef int32_t  OSStatus;
 #define kAudioDevicePropertyAvailableNominalSampleRates 0x6E737223 /* 'nsr#' */
 #define kAudioDevicePropertyIsHidden            0x6869646E /* 'hidn' */
 #define kAudioDevicePropertyZeroTimeStampPeriod 0x72696E67 /* 'ring' */
+#define kAudioDevicePropertyClockIsStable       0x63737462 /* 'cstb' */
+#define kAudioDevicePropertyClockAlgorithm      0x636C6B61 /* 'clka' */
+#define kAudioDeviceClockAlgorithmSimpleIIR     0x69697266 /* 'iirf' */
 #define kAudioDevicePropertyPreferredChannelsForStereo 0x64636832 /* 'dch2' */
 #define kAudioDevicePropertyPreferredChannelLayout 0x73726E64 /* 'srnd' */
+
+#define kAudioChannelLayoutTag_UseChannelDescriptions 0U
+#define kAudioChannelLabel_Left                 1U
+#define kAudioChannelLabel_Right                2U
 
 #define kAudioStreamPropertyIsActive            0x73616374 /* 'sact' */
 #define kAudioStreamPropertyDirection           0x73646972 /* 'sdir' */
@@ -145,6 +155,19 @@ typedef struct AudioValueRange {
     double mMinimum;
     double mMaximum;
 } AudioValueRange;
+
+typedef struct AudioChannelDescription {
+    uint32_t mChannelLabel;
+    uint32_t mChannelFlags;
+    float    mCoordinates[3];
+} AudioChannelDescription;
+
+typedef struct AudioChannelLayout {
+    uint32_t                mChannelLayoutTag;
+    uint32_t                mChannelBitmap;
+    uint32_t                mNumberChannelDescriptions;
+    AudioChannelDescription mChannelDescriptions[1];
+} AudioChannelLayout;
 
 typedef struct AudioStreamBasicDescription {
     double   mSampleRate;
@@ -275,6 +298,7 @@ typedef struct AudioServerPlugInDriverInterface {
 
 /* Plugin global state */
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_uint gRefs = 1U;
 static AudioServerPlugInHostRef gHost = NULL;
 static uint32_t gIOClients = 0U;
 static uint64_t gStartHostTime = 0ULL;
@@ -287,21 +311,32 @@ static mach_vm_address_t gShmAddr = 0;
 static struct MerlinxAudioSharedHeader *gHdr = NULL;
 static int16_t *gRingPcm = NULL;
 
-static const float kMinDb = -60.0f;
+static const float kMinDb = -96.0f;
 static const float kMaxDb = 0.0f;
 
 static float scalarToDb(float s)
 {
-    if (s <= 0.0f) return kMinDb;
+    if (s <= 0.0001f) return kMinDb;
     if (s >= 1.0f) return kMaxDb;
-    return kMinDb + s * (kMaxDb - kMinDb);
+    return 20.0f * log10f(s);
 }
 
 static float dbToScalar(float db)
 {
     if (db <= kMinDb) return 0.0f;
     if (db >= kMaxDb) return 1.0f;
-    return (db - kMinDb) / (kMaxDb - kMinDb);
+    return powf(10.0f, db / 20.0f);
+}
+
+static void initTimebaseLocked(void)
+{
+    if (gHostTicksPerFrame > 0.0) {
+        return;
+    }
+    mach_timebase_info_data_t tb = {1, 1};
+    mach_timebase_info(&tb);
+    double ticksPerSec = (1000000000.0 * (double)tb.denom) / (double)tb.numer;
+    gHostTicksPerFrame = ticksPerSec / (double)MERLINX_AUDIO_SAMPLE_RATE;
 }
 
 static void openKernelServiceLocked(void)
@@ -369,7 +404,35 @@ static void fillStreamDesc(AudioStreamBasicDescription *d)
     d->mBitsPerChannel = 32U;
 }
 
+#define MX_REPLY(type, val)                                         \
+    do {                                                            \
+        if (inSize < sizeof(type)) {                                \
+            return kAudioHardwareBadPropertySizeError;              \
+        }                                                           \
+        *(type *)outData = (val);                                   \
+        *outSize = (uint32_t)sizeof(type);                          \
+        return kAudioHardwareNoError;                               \
+    } while (0)
+
+#define MX_REPLY_STR(lit) MX_REPLY(CFStringRef, CFSTR(lit))
+
 /* COM IUnknown */
+static mx_ULONG mxAddRef(void *inDriver)
+{
+    (void)inDriver;
+    return atomic_fetch_add(&gRefs, 1U) + 1U;
+}
+
+static mx_ULONG mxRelease(void *inDriver)
+{
+    (void)inDriver;
+    uint32_t r = atomic_load(&gRefs);
+    if (r > 0U) {
+        r = atomic_fetch_sub(&gRefs, 1U) - 1U;
+    }
+    return r;
+}
+
 static mx_HRESULT mxQueryInterface(void *inDriver, CFUUIDBytes inUUID, void **outInterface)
 {
     CFUUIDRef req = CFUUIDCreateFromUUIDBytes(NULL, inUUID);
@@ -382,6 +445,7 @@ static mx_HRESULT mxQueryInterface(void *inDriver, CFUUIDBytes inUUID, void **ou
     Boolean match = CFEqual(req, unk) || CFEqual(req, drv);
     CFRelease(req);
     if (match) {
+        mxAddRef(inDriver);
         if (outInterface) *outInterface = inDriver;
         return 0; /* S_OK */
     }
@@ -389,19 +453,12 @@ static mx_HRESULT mxQueryInterface(void *inDriver, CFUUIDBytes inUUID, void **ou
     return (mx_HRESULT)0x80004002U; /* E_NOINTERFACE */
 }
 
-static mx_ULONG mxAddRef(void *inDriver) { (void)inDriver; return 1U; }
-static mx_ULONG mxRelease(void *inDriver) { (void)inDriver; return 1U; }
-
 static OSStatus mxInitialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost)
 {
     (void)inDriver;
     pthread_mutex_lock(&gLock);
     gHost = inHost;
-    mach_timebase_info_data_t tb = {1, 1};
-    mach_timebase_info(&tb);
-    /* ticks per second = 1e9 * denom / numer */
-    double ticksPerSec = (1000000000.0 * (double)tb.denom) / (double)tb.numer;
-    gHostTicksPerFrame = ticksPerSec / (double)MERLINX_AUDIO_SAMPLE_RATE;
+    initTimebaseLocked();
     openKernelServiceLocked();
     pushVolumeToKernelLocked();
     pthread_mutex_unlock(&gLock);
@@ -431,216 +488,55 @@ static OSStatus mxAbortConfigChange(AudioServerPlugInDriverRef d, AudioObjectID 
                                     uint64_t act, void *info)
 { (void)d; (void)id; (void)act; (void)info; return kAudioHardwareNoError; }
 
+static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
+                                  pid_t pid, const AudioObjectPropertyAddress *addr,
+                                  uint32_t qSize, const void *qData,
+                                  uint32_t inSize, uint32_t *outSize, void *outData);
+
+static OSStatus mxGetPropertyDataSize(AudioServerPlugInDriverRef d, AudioObjectID obj,
+                                      pid_t pid, const AudioObjectPropertyAddress *addr,
+                                      uint32_t qSize, const void *qData, uint32_t *outSize)
+{
+    if (!addr || !outSize) return kAudioHardwareIllegalOperationError;
+    uint8_t scratch[512];
+    memset(scratch, 0, sizeof(scratch));
+    uint32_t written = 0U;
+    OSStatus r = mxGetPropertyData(d, obj, pid, addr, qSize, qData,
+                                   (uint32_t)sizeof(scratch), &written, scratch);
+    if (r == kAudioHardwareNoError) {
+        *outSize = written;
+    }
+    return r;
+}
+
 static Boolean mxHasProperty(AudioServerPlugInDriverRef d, AudioObjectID obj,
                              pid_t pid, const AudioObjectPropertyAddress *addr)
 {
-    (void)d; (void)pid;
-    if (!addr) return false;
-    switch (obj) {
-    case kAudioObjectPlugInObject:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-        case kAudioObjectPropertyManufacturer:
-        case kAudioObjectPropertyOwnedObjects:
-        case kAudioPlugInPropertyDeviceList:
-        case kAudioPlugInPropertyTranslateUIDToDevice:
-        case kAudioPlugInPropertyResourceBundle:
-            return true;
-        default:
-            return false;
-        }
-    case kObjectID_Device:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-        case kAudioObjectPropertyName:
-        case kAudioObjectPropertyManufacturer:
-        case kAudioObjectPropertyOwnedObjects:
-        case kAudioObjectPropertyControlList:
-        case kAudioDevicePropertyDeviceUID:
-        case kAudioDevicePropertyModelUID:
-        case kAudioDevicePropertyTransportType:
-        case kAudioDevicePropertyRelatedDevices:
-        case kAudioDevicePropertyClockDomain:
-        case kAudioDevicePropertyDeviceIsAlive:
-        case kAudioDevicePropertyDeviceIsRunning:
-        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
-        case kAudioDevicePropertyLatency:
-        case kAudioDevicePropertyStreams:
-        case kAudioDevicePropertySafetyOffset:
-        case kAudioDevicePropertyNominalSampleRate:
-        case kAudioDevicePropertyAvailableNominalSampleRates:
-        case kAudioDevicePropertyIsHidden:
-        case kAudioDevicePropertyZeroTimeStampPeriod:
-        case kAudioDevicePropertyPreferredChannelsForStereo:
-            return true;
-        default:
-            return false;
-        }
-    case kObjectID_Stream_Output:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-        case kAudioStreamPropertyIsActive:
-        case kAudioStreamPropertyDirection:
-        case kAudioStreamPropertyTerminalType:
-        case kAudioStreamPropertyStartingChannel:
-        case kAudioStreamPropertyLatency:
-        case kAudioStreamPropertyVirtualFormat:
-        case kAudioStreamPropertyPhysicalFormat:
-        case kAudioStreamPropertyAvailableVirtualFormats:
-        case kAudioStreamPropertyAvailablePhysicalFormats:
-            return true;
-        default:
-            return false;
-        }
-    case kObjectID_Volume_Output_Master:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-        case kAudioControlPropertyScope:
-        case kAudioControlPropertyElement:
-        case kAudioLevelControlPropertyScalarValue:
-        case kAudioLevelControlPropertyDecibelValue:
-        case kAudioLevelControlPropertyDecibelRange:
-        case kAudioLevelControlPropertyConvertScalarToDecibels:
-        case kAudioLevelControlPropertyConvertDecibelsToScalar:
-            return true;
-        default:
-            return false;
-        }
-    case kObjectID_Mute_Output_Master:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-        case kAudioControlPropertyScope:
-        case kAudioControlPropertyElement:
-        case kAudioBooleanControlPropertyValue:
-            return true;
-        default:
-            return false;
-        }
-    default:
-        return false;
-    }
+    uint32_t size = 0U;
+    return mxGetPropertyDataSize(d, obj, pid, addr, 0U, NULL, &size) == kAudioHardwareNoError;
 }
 
 static OSStatus mxIsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID obj,
                                      pid_t pid, const AudioObjectPropertyAddress *addr,
                                      Boolean *outSettable)
 {
-    (void)d; (void)pid;
     if (!addr || !outSettable) return kAudioHardwareIllegalOperationError;
-    *outSettable = false;
-    if (obj == kObjectID_Volume_Output_Master &&
-        (addr->mSelector == kAudioLevelControlPropertyScalarValue ||
-         addr->mSelector == kAudioLevelControlPropertyDecibelValue)) {
-        *outSettable = true;
-    } else if (obj == kObjectID_Mute_Output_Master &&
-               addr->mSelector == kAudioBooleanControlPropertyValue) {
-        *outSettable = true;
+    if (!mxHasProperty(d, obj, pid, addr)) {
+        *outSettable = false;
+        return kAudioHardwareUnknownPropertyError;
     }
+    *outSettable =
+        (obj == kObjectID_Volume_Output_Master &&
+         (addr->mSelector == kAudioLevelControlPropertyScalarValue ||
+          addr->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+        (obj == kObjectID_Mute_Output_Master &&
+         addr->mSelector == kAudioBooleanControlPropertyValue) ||
+        (obj == kObjectID_Stream_Output &&
+         (addr->mSelector == kAudioStreamPropertyVirtualFormat ||
+          addr->mSelector == kAudioStreamPropertyPhysicalFormat)) ||
+        (obj == kObjectID_Device &&
+         addr->mSelector == kAudioDevicePropertyNominalSampleRate);
     return kAudioHardwareNoError;
-}
-
-static OSStatus mxGetPropertyDataSize(AudioServerPlugInDriverRef d, AudioObjectID obj,
-                                      pid_t pid, const AudioObjectPropertyAddress *addr,
-                                      uint32_t qSize, const void *qData, uint32_t *outSize)
-{
-    (void)d; (void)pid; (void)qSize; (void)qData;
-    if (!addr || !outSize) return kAudioHardwareIllegalOperationError;
-    switch (obj) {
-    case kAudioObjectPlugInObject:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-        case kAudioPlugInPropertyTranslateUIDToDevice:
-            *outSize = sizeof(uint32_t);
-            return kAudioHardwareNoError;
-        case kAudioObjectPropertyManufacturer:
-        case kAudioPlugInPropertyResourceBundle:
-            *outSize = sizeof(CFStringRef);
-            return kAudioHardwareNoError;
-        case kAudioObjectPropertyOwnedObjects:
-        case kAudioPlugInPropertyDeviceList:
-            *outSize = sizeof(AudioObjectID);
-            return kAudioHardwareNoError;
-        default:
-            return kAudioHardwareUnknownPropertyError;
-        }
-    case kObjectID_Device:
-        switch (addr->mSelector) {
-        case kAudioObjectPropertyName:
-        case kAudioObjectPropertyManufacturer:
-        case kAudioDevicePropertyDeviceUID:
-        case kAudioDevicePropertyModelUID:
-            *outSize = sizeof(CFStringRef);
-            return kAudioHardwareNoError;
-        case kAudioObjectPropertyOwnedObjects:
-            *outSize = (addr->mScope == kAudioObjectPropertyScopeInput) ? 0U : (3U * sizeof(AudioObjectID));
-            return kAudioHardwareNoError;
-        case kAudioObjectPropertyControlList:
-            *outSize = (addr->mScope == kAudioObjectPropertyScopeInput) ? 0U : (2U * sizeof(AudioObjectID));
-            return kAudioHardwareNoError;
-        case kAudioDevicePropertyStreams:
-            *outSize = (addr->mScope == kAudioObjectPropertyScopeInput) ? 0U : sizeof(AudioObjectID);
-            return kAudioHardwareNoError;
-        case kAudioDevicePropertyNominalSampleRate:
-            *outSize = sizeof(double);
-            return kAudioHardwareNoError;
-        case kAudioDevicePropertyAvailableNominalSampleRates:
-            *outSize = sizeof(AudioValueRange);
-            return kAudioHardwareNoError;
-        case kAudioDevicePropertyPreferredChannelsForStereo:
-            *outSize = 2U * sizeof(uint32_t);
-            return kAudioHardwareNoError;
-        default:
-            *outSize = sizeof(uint32_t);
-            return kAudioHardwareNoError;
-        }
-    case kObjectID_Stream_Output:
-        switch (addr->mSelector) {
-        case kAudioStreamPropertyVirtualFormat:
-        case kAudioStreamPropertyPhysicalFormat:
-            *outSize = sizeof(AudioStreamBasicDescription);
-            return kAudioHardwareNoError;
-        case kAudioStreamPropertyAvailableVirtualFormats:
-        case kAudioStreamPropertyAvailablePhysicalFormats:
-            *outSize = sizeof(AudioStreamRangedDescription);
-            return kAudioHardwareNoError;
-        default:
-            *outSize = sizeof(uint32_t);
-            return kAudioHardwareNoError;
-        }
-    case kObjectID_Volume_Output_Master:
-        switch (addr->mSelector) {
-        case kAudioLevelControlPropertyDecibelRange:
-            *outSize = sizeof(AudioValueRange);
-            return kAudioHardwareNoError;
-        case kAudioLevelControlPropertyScalarValue:
-        case kAudioLevelControlPropertyDecibelValue:
-        case kAudioLevelControlPropertyConvertScalarToDecibels:
-        case kAudioLevelControlPropertyConvertDecibelsToScalar:
-            *outSize = sizeof(float);
-            return kAudioHardwareNoError;
-        default:
-            *outSize = sizeof(uint32_t);
-            return kAudioHardwareNoError;
-        }
-    case kObjectID_Mute_Output_Master:
-        *outSize = sizeof(uint32_t);
-        return kAudioHardwareNoError;
-    default:
-        return kAudioHardwareBadObjectError;
-    }
 }
 
 static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
@@ -648,98 +544,126 @@ static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
                                   uint32_t qSize, const void *qData,
                                   uint32_t inSize, uint32_t *outSize, void *outData)
 {
-    (void)d; (void)pid; (void)qSize;
+    (void)d; (void)pid;
     if (!addr || !outSize || !outData) return kAudioHardwareIllegalOperationError;
 
     switch (obj) {
     case kAudioObjectPlugInObject:
         switch (addr->mSelector) {
         case kAudioObjectPropertyBaseClass:
-            *(AudioClassID *)outData = kAudioObjectClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass:
-            *(AudioClassID *)outData = kAudioPlugInClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioPlugInClassID);
         case kAudioObjectPropertyOwner:
-            *(AudioObjectID *)outData = kAudioObjectUnknown; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+            MX_REPLY(AudioObjectID, kAudioObjectUnknown);
         case kAudioObjectPropertyManufacturer:
-            *(CFStringRef *)outData = CFSTR("Xiaomi / UniXNU"); *outSize = sizeof(CFStringRef); return kAudioHardwareNoError;
+            MX_REPLY_STR("UniXNU");
         case kAudioPlugInPropertyResourceBundle:
-            *(CFStringRef *)outData = CFSTR(""); *outSize = sizeof(CFStringRef); return kAudioHardwareNoError;
+            MX_REPLY_STR("");
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList:
-            if (inSize < sizeof(AudioObjectID)) return kAudioHardwareBadPropertySizeError;
-            *(AudioObjectID *)outData = kObjectID_Device; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
-        case kAudioPlugInPropertyTranslateUIDToDevice:
-            if (qData && CFEqual(*(const CFStringRef *)qData, CFSTR("MerlinxAudio-BuiltIn-0"))) {
-                *(AudioObjectID *)outData = kObjectID_Device;
-            } else {
-                *(AudioObjectID *)outData = kAudioObjectUnknown;
+            if (inSize < sizeof(AudioObjectID)) {
+                *outSize = 0U;
+                return kAudioHardwareNoError;
             }
+            *(AudioObjectID *)outData = kObjectID_Device;
             *outSize = sizeof(AudioObjectID);
             return kAudioHardwareNoError;
+        case kAudioPlugInPropertyTranslateUIDToDevice: {
+            CFStringRef uid = (qData && qSize >= sizeof(CFStringRef))
+                ? *(const CFStringRef *)qData : NULL;
+            AudioObjectID res = (uid && CFEqual(uid, CFSTR("MerlinxAudio-BuiltIn-0")))
+                ? kObjectID_Device : kAudioObjectUnknown;
+            MX_REPLY(AudioObjectID, res);
+        }
         default:
             return kAudioHardwareUnknownPropertyError;
         }
     case kObjectID_Device:
         switch (addr->mSelector) {
         case kAudioObjectPropertyBaseClass:
-            *(AudioClassID *)outData = kAudioObjectClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass:
-            *(AudioClassID *)outData = kAudioDeviceClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioDeviceClassID);
         case kAudioObjectPropertyOwner:
-            *(AudioObjectID *)outData = kAudioObjectPlugInObject; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+            MX_REPLY(AudioObjectID, kAudioObjectPlugInObject);
         case kAudioObjectPropertyName:
-            *(CFStringRef *)outData = CFSTR("Merlinx Audio"); *outSize = sizeof(CFStringRef); return kAudioHardwareNoError;
+            MX_REPLY_STR("Speaker");
         case kAudioObjectPropertyManufacturer:
-            *(CFStringRef *)outData = CFSTR("Xiaomi / MT6768"); *outSize = sizeof(CFStringRef); return kAudioHardwareNoError;
+            MX_REPLY_STR("UniXNU");
         case kAudioDevicePropertyDeviceUID:
-            *(CFStringRef *)outData = CFSTR("MerlinxAudio-BuiltIn-0"); *outSize = sizeof(CFStringRef); return kAudioHardwareNoError;
+            MX_REPLY_STR("MerlinxAudio-BuiltIn-0");
         case kAudioDevicePropertyModelUID:
-            *(CFStringRef *)outData = CFSTR("MerlinxAudio-MT6768"); *outSize = sizeof(CFStringRef); return kAudioHardwareNoError;
+            MX_REPLY_STR("MerlinxAudio-MT6768");
         case kAudioDevicePropertyTransportType:
-            *(uint32_t *)outData = kAudioDeviceTransportTypeBuiltIn; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices:
-            *(AudioObjectID *)outData = kObjectID_Device; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+            MX_REPLY(AudioObjectID, kObjectID_Device);
         case kAudioDevicePropertyClockDomain:
-            *(uint32_t *)outData = 0U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 0U);
         case kAudioDevicePropertyDeviceIsAlive:
-            *(uint32_t *)outData = 1U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
-        case kAudioDevicePropertyDeviceIsRunning:
+            MX_REPLY(uint32_t, 1U);
+        case kAudioDevicePropertyDeviceIsRunning: {
             pthread_mutex_lock(&gLock);
-            *(uint32_t *)outData = (gIOClients > 0U) ? 1U : 0U;
+            uint32_t running = (gIOClients > 0U) ? 1U : 0U;
             pthread_mutex_unlock(&gLock);
-            *outSize = sizeof(uint32_t);
-            return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, running);
+        }
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
-            *(uint32_t *)outData = (addr->mScope == kAudioObjectPropertyScopeInput) ? 0U : 1U;
-            *outSize = sizeof(uint32_t);
-            return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, (addr->mScope == kAudioObjectPropertyScopeInput) ? 0U : 1U);
         case kAudioDevicePropertyLatency:
-            *(uint32_t *)outData = 256U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 256U);
         case kAudioDevicePropertySafetyOffset:
-            *(uint32_t *)outData = 128U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 128U);
         case kAudioDevicePropertyIsHidden:
-            *(uint32_t *)outData = 0U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 0U);
         case kAudioDevicePropertyZeroTimeStampPeriod:
-            *(uint32_t *)outData = MERLINX_AUDIO_RING_FRAMES; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, MERLINX_AUDIO_RING_FRAMES);
+        case kAudioDevicePropertyClockIsStable:
+            MX_REPLY(uint32_t, 1U);
+        case kAudioDevicePropertyClockAlgorithm:
+            MX_REPLY(uint32_t, kAudioDeviceClockAlgorithmSimpleIIR);
         case kAudioDevicePropertyNominalSampleRate:
-            *(double *)outData = (double)MERLINX_AUDIO_SAMPLE_RATE; *outSize = sizeof(double); return kAudioHardwareNoError;
+            MX_REPLY(double, (double)MERLINX_AUDIO_SAMPLE_RATE);
         case kAudioDevicePropertyAvailableNominalSampleRates: {
             AudioValueRange r = { (double)MERLINX_AUDIO_SAMPLE_RATE, (double)MERLINX_AUDIO_SAMPLE_RATE };
+            if (inSize < sizeof(r)) return kAudioHardwareBadPropertySizeError;
             memcpy(outData, &r, sizeof(r));
             *outSize = sizeof(r);
             return kAudioHardwareNoError;
         }
         case kAudioDevicePropertyPreferredChannelsForStereo: {
             uint32_t ch[2] = { 1U, 2U };
+            if (inSize < sizeof(ch)) return kAudioHardwareBadPropertySizeError;
             memcpy(outData, ch, sizeof(ch));
             *outSize = sizeof(ch);
             return kAudioHardwareNoError;
         }
+        case kAudioDevicePropertyPreferredChannelLayout: {
+            const uint32_t bytes = (uint32_t)(offsetof(AudioChannelLayout, mChannelDescriptions) +
+                                              2U * sizeof(AudioChannelDescription));
+            if (inSize < bytes) return kAudioHardwareBadPropertySizeError;
+            AudioChannelLayout *l = (AudioChannelLayout *)outData;
+            memset(l, 0, bytes);
+            l->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
+            l->mNumberChannelDescriptions = 2U;
+            l->mChannelDescriptions[0].mChannelLabel = kAudioChannelLabel_Left;
+            l->mChannelDescriptions[1].mChannelLabel = kAudioChannelLabel_Right;
+            *outSize = bytes;
+            return kAudioHardwareNoError;
+        }
         case kAudioObjectPropertyOwnedObjects:
-            if (addr->mScope == kAudioObjectPropertyScopeInput) { *outSize = 0U; return kAudioHardwareNoError; }
+            if (addr->mScope == kAudioObjectPropertyScopeInput) {
+                *outSize = 0U;
+                return kAudioHardwareNoError;
+            }
             {
-                AudioObjectID objs[3] = { kObjectID_Stream_Output, kObjectID_Volume_Output_Master, kObjectID_Mute_Output_Master };
+                AudioObjectID objs[3] = {
+                    kObjectID_Stream_Output,
+                    kObjectID_Volume_Output_Master,
+                    kObjectID_Mute_Output_Master
+                };
                 uint32_t n = inSize / sizeof(AudioObjectID);
                 if (n > 3U) n = 3U;
                 memcpy(outData, objs, n * sizeof(AudioObjectID));
@@ -747,9 +671,15 @@ static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
                 return kAudioHardwareNoError;
             }
         case kAudioObjectPropertyControlList:
-            if (addr->mScope == kAudioObjectPropertyScopeInput) { *outSize = 0U; return kAudioHardwareNoError; }
+            if (addr->mScope == kAudioObjectPropertyScopeInput) {
+                *outSize = 0U;
+                return kAudioHardwareNoError;
+            }
             {
-                AudioObjectID ctrls[2] = { kObjectID_Volume_Output_Master, kObjectID_Mute_Output_Master };
+                AudioObjectID ctrls[2] = {
+                    kObjectID_Volume_Output_Master,
+                    kObjectID_Mute_Output_Master
+                };
                 uint32_t n = inSize / sizeof(AudioObjectID);
                 if (n > 2U) n = 2U;
                 memcpy(outData, ctrls, n * sizeof(AudioObjectID));
@@ -757,7 +687,14 @@ static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
                 return kAudioHardwareNoError;
             }
         case kAudioDevicePropertyStreams:
-            if (addr->mScope == kAudioObjectPropertyScopeInput) { *outSize = 0U; return kAudioHardwareNoError; }
+            if (addr->mScope == kAudioObjectPropertyScopeInput) {
+                *outSize = 0U;
+                return kAudioHardwareNoError;
+            }
+            if (inSize < sizeof(AudioObjectID)) {
+                *outSize = 0U;
+                return kAudioHardwareNoError;
+            }
             *(AudioObjectID *)outData = kObjectID_Stream_Output;
             *outSize = sizeof(AudioObjectID);
             return kAudioHardwareNoError;
@@ -767,29 +704,36 @@ static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
     case kObjectID_Stream_Output:
         switch (addr->mSelector) {
         case kAudioObjectPropertyBaseClass:
-            *(AudioClassID *)outData = kAudioObjectClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass:
-            *(AudioClassID *)outData = kAudioStreamClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioStreamClassID);
         case kAudioObjectPropertyOwner:
-            *(AudioObjectID *)outData = kObjectID_Device; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+            MX_REPLY(AudioObjectID, kObjectID_Device);
+        case kAudioObjectPropertyName:
+            MX_REPLY_STR("Speaker");
+        case kAudioObjectPropertyOwnedObjects:
+            *outSize = 0U;
+            return kAudioHardwareNoError;
         case kAudioStreamPropertyIsActive:
-            *(uint32_t *)outData = 1U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 1U);
         case kAudioStreamPropertyDirection:
-            *(uint32_t *)outData = 0U; /* 0 = output */ *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 0U); /* 0 = output */
         case kAudioStreamPropertyTerminalType:
-            *(uint32_t *)outData = kAudioStreamTerminalTypeSpeaker; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, kAudioStreamTerminalTypeSpeaker);
         case kAudioStreamPropertyStartingChannel:
-            *(uint32_t *)outData = 1U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 1U);
         case kAudioStreamPropertyLatency:
-            *(uint32_t *)outData = 0U; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(uint32_t, 0U);
         case kAudioStreamPropertyVirtualFormat:
         case kAudioStreamPropertyPhysicalFormat:
+            if (inSize < sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
             fillStreamDesc((AudioStreamBasicDescription *)outData);
             *outSize = sizeof(AudioStreamBasicDescription);
             return kAudioHardwareNoError;
         case kAudioStreamPropertyAvailableVirtualFormats:
         case kAudioStreamPropertyAvailablePhysicalFormats: {
             AudioStreamRangedDescription rd;
+            if (inSize < sizeof(rd)) return kAudioHardwareBadPropertySizeError;
             fillStreamDesc(&rd.mFormat);
             rd.mSampleRateRange.mMinimum = (double)MERLINX_AUDIO_SAMPLE_RATE;
             rd.mSampleRateRange.mMaximum = (double)MERLINX_AUDIO_SAMPLE_RATE;
@@ -803,38 +747,44 @@ static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
     case kObjectID_Volume_Output_Master:
         switch (addr->mSelector) {
         case kAudioObjectPropertyBaseClass:
-            *(AudioClassID *)outData = kAudioLevelControlClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioLevelControlClassID);
         case kAudioObjectPropertyClass:
-            *(AudioClassID *)outData = kAudioVolumeControlClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioVolumeControlClassID);
         case kAudioObjectPropertyOwner:
-            *(AudioObjectID *)outData = kObjectID_Device; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
+            MX_REPLY(AudioObjectID, kObjectID_Device);
+        case kAudioObjectPropertyOwnedObjects:
+            *outSize = 0U;
+            return kAudioHardwareNoError;
         case kAudioControlPropertyScope:
-            *(AudioObjectPropertyScope *)outData = kAudioObjectPropertyScopeOutput; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
+            MX_REPLY(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
         case kAudioControlPropertyElement:
-            *(AudioObjectPropertyElement *)outData = kAudioObjectPropertyElementMain; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
-        case kAudioLevelControlPropertyScalarValue:
+            MX_REPLY(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
+        case kAudioLevelControlPropertyScalarValue: {
             pthread_mutex_lock(&gLock);
-            *(float *)outData = gVolumeScalar;
+            float v = gVolumeScalar;
             pthread_mutex_unlock(&gLock);
-            *outSize = sizeof(float);
-            return kAudioHardwareNoError;
-        case kAudioLevelControlPropertyDecibelValue:
+            MX_REPLY(float, v);
+        }
+        case kAudioLevelControlPropertyDecibelValue: {
             pthread_mutex_lock(&gLock);
-            *(float *)outData = scalarToDb(gVolumeScalar);
+            float db = scalarToDb(gVolumeScalar);
             pthread_mutex_unlock(&gLock);
-            *outSize = sizeof(float);
-            return kAudioHardwareNoError;
+            MX_REPLY(float, db);
+        }
         case kAudioLevelControlPropertyDecibelRange: {
             AudioValueRange r = { (double)kMinDb, (double)kMaxDb };
+            if (inSize < sizeof(r)) return kAudioHardwareBadPropertySizeError;
             memcpy(outData, &r, sizeof(r));
             *outSize = sizeof(r);
             return kAudioHardwareNoError;
         }
         case kAudioLevelControlPropertyConvertScalarToDecibels:
+            if (inSize < sizeof(float)) return kAudioHardwareBadPropertySizeError;
             *(float *)outData = scalarToDb(*(const float *)outData);
             *outSize = sizeof(float);
             return kAudioHardwareNoError;
         case kAudioLevelControlPropertyConvertDecibelsToScalar:
+            if (inSize < sizeof(float)) return kAudioHardwareBadPropertySizeError;
             *(float *)outData = dbToScalar(*(const float *)outData);
             *outSize = sizeof(float);
             return kAudioHardwareNoError;
@@ -844,21 +794,24 @@ static OSStatus mxGetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
     case kObjectID_Mute_Output_Master:
         switch (addr->mSelector) {
         case kAudioObjectPropertyBaseClass:
-            *(AudioClassID *)outData = kAudioBooleanControlClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioBooleanControlClassID);
         case kAudioObjectPropertyClass:
-            *(AudioClassID *)outData = kAudioMuteControlClassID; *outSize = sizeof(AudioClassID); return kAudioHardwareNoError;
+            MX_REPLY(AudioClassID, kAudioMuteControlClassID);
         case kAudioObjectPropertyOwner:
-            *(AudioObjectID *)outData = kObjectID_Device; *outSize = sizeof(AudioObjectID); return kAudioHardwareNoError;
-        case kAudioControlPropertyScope:
-            *(AudioObjectPropertyScope *)outData = kAudioObjectPropertyScopeOutput; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
-        case kAudioControlPropertyElement:
-            *(AudioObjectPropertyElement *)outData = kAudioObjectPropertyElementMain; *outSize = sizeof(uint32_t); return kAudioHardwareNoError;
-        case kAudioBooleanControlPropertyValue:
-            pthread_mutex_lock(&gLock);
-            *(uint32_t *)outData = gMuted;
-            pthread_mutex_unlock(&gLock);
-            *outSize = sizeof(uint32_t);
+            MX_REPLY(AudioObjectID, kObjectID_Device);
+        case kAudioObjectPropertyOwnedObjects:
+            *outSize = 0U;
             return kAudioHardwareNoError;
+        case kAudioControlPropertyScope:
+            MX_REPLY(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement:
+            MX_REPLY(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
+        case kAudioBooleanControlPropertyValue: {
+            pthread_mutex_lock(&gLock);
+            uint32_t m = gMuted;
+            pthread_mutex_unlock(&gLock);
+            MX_REPLY(uint32_t, m);
+        }
         default:
             return kAudioHardwareUnknownPropertyError;
         }
@@ -875,7 +828,7 @@ static OSStatus mxSetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
     (void)d; (void)pid; (void)qSize; (void)qData;
     if (!addr || !inData) return kAudioHardwareIllegalOperationError;
 
-    if (obj == kObjectID_Volume_Output_Master && inSize == sizeof(float)) {
+    if (obj == kObjectID_Volume_Output_Master && inSize >= sizeof(float)) {
         float newScalar = gVolumeScalar;
         if (addr->mSelector == kAudioLevelControlPropertyScalarValue) {
             newScalar = *(const float *)inData;
@@ -900,7 +853,7 @@ static OSStatus mxSetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
         }
         return kAudioHardwareNoError;
     }
-    if (obj == kObjectID_Mute_Output_Master && inSize == sizeof(uint32_t) &&
+    if (obj == kObjectID_Mute_Output_Master && inSize >= sizeof(uint32_t) &&
         addr->mSelector == kAudioBooleanControlPropertyValue) {
         uint32_t m = (*(const uint32_t *)inData) ? 1U : 0U;
         pthread_mutex_lock(&gLock);
@@ -916,7 +869,21 @@ static OSStatus mxSetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID ob
         }
         return kAudioHardwareNoError;
     }
-    return kAudioHardwareUnsupportedOperationError;
+    if (obj == kObjectID_Stream_Output &&
+        (addr->mSelector == kAudioStreamPropertyVirtualFormat ||
+         addr->mSelector == kAudioStreamPropertyPhysicalFormat)) {
+        if (inSize < sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
+        const AudioStreamBasicDescription *f = (const AudioStreamBasicDescription *)inData;
+        return (f->mSampleRate == (double)MERLINX_AUDIO_SAMPLE_RATE &&
+                f->mChannelsPerFrame == MERLINX_AUDIO_CHANNELS)
+            ? kAudioHardwareNoError : kAudioDeviceUnsupportedFormatError;
+    }
+    if (obj == kObjectID_Device && addr->mSelector == kAudioDevicePropertyNominalSampleRate) {
+        if (inSize < sizeof(double)) return kAudioHardwareBadPropertySizeError;
+        return (*(const double *)inData == (double)MERLINX_AUDIO_SAMPLE_RATE)
+            ? kAudioHardwareNoError : kAudioDeviceUnsupportedFormatError;
+    }
+    return kAudioHardwareUnknownPropertyError;
 }
 
 static OSStatus mxStartIO(AudioServerPlugInDriverRef d, AudioObjectID obj, uint32_t clientID)
@@ -925,6 +892,7 @@ static OSStatus mxStartIO(AudioServerPlugInDriverRef d, AudioObjectID obj, uint3
     if (obj != kObjectID_Device) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     if (gIOClients == 0U) {
+        initTimebaseLocked();
         openKernelServiceLocked();
         gStartHostTime = mach_absolute_time();
         if (gConn != 0) {
@@ -1073,6 +1041,9 @@ void *MerlinxAudioCreate(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUU
     CFUUIDRef pluginType = CFUUIDGetConstantUUIDWithBytes(NULL,
         0x44,0x3A,0xBA,0xB8,0xE7,0xB3,0x49,0x1A,0xB9,0x85,0xBE,0xB9,0x18,0x70,0x30,0xDB);
     if (inRequestedTypeUUID && CFEqual(inRequestedTypeUUID, pluginType)) {
+        pthread_mutex_lock(&gLock);
+        initTimebaseLocked();
+        pthread_mutex_unlock(&gLock);
         return &gDriverInterfacePtr;
     }
     return NULL;

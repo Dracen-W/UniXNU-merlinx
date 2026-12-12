@@ -395,6 +395,7 @@ bool MerlinxAudioService::start(IOService *provider)
 
     setName(MERLINX_AUDIO_SERVICE_NAME);
     setProperty("NativeSandboxGrantProcess", "mediaserverd,coreaudiod,audiomxd");
+    setProperty("IOUserClientClass", "MerlinxAudioUserClient");
     registerService(kIOServiceAsynchronous);
 
     if (merlinx_usb_log_line) {
@@ -432,6 +433,9 @@ IOReturn MerlinxAudioService::newUserClient(task_t owningTask, void *securityID,
     }
     if (handler) {
         *handler = client;
+    }
+    if (merlinx_usb_log_line) {
+        merlinx_usb_log_line("[AUDIO] client open type=%u\n", static_cast<unsigned>(type));
     }
     return kIOReturnSuccess;
 }
@@ -725,6 +729,9 @@ IOReturn MerlinxAudioService::handleSetVolume(uint32_t volumeQ16, uint32_t muted
     if (running_ && cs35l41Present_) {
         updateCs35l41Volume(volumeQ16, muted);
     }
+    if (merlinx_usb_log_line) {
+        merlinx_usb_log_line("[AUDIO] vol=%u mute=%u\n", volumeQ16, muted ? 1U : 0U);
+    }
     IOLockUnlock(lock_);
     return kIOReturnSuccess;
 }
@@ -779,6 +786,9 @@ bool MerlinxAudioUserClient::start(IOService *provider)
 
 IOReturn MerlinxAudioUserClient::clientClose()
 {
+    if (merlinx_usb_log_line) {
+        merlinx_usb_log_line("[AUDIO] client close\n");
+    }
     if (owner_) {
         owner_->handleStop();
     }
@@ -797,6 +807,9 @@ IOReturn MerlinxAudioUserClient::clientMemoryForType(UInt32 type, IOOptionBits *
     *memory = desc;
     if (options) {
         *options = kIOMapInhibitCache;
+    }
+    if (merlinx_usb_log_line) {
+        merlinx_usb_log_line("[AUDIO] client mmap type=%u\n", static_cast<unsigned>(type));
     }
     return kIOReturnSuccess;
 }
