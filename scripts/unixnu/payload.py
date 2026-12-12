@@ -11,7 +11,9 @@ The volume is written with mtools, without mounting, so it is the same on every 
 import hashlib
 import json
 import os
+import platform
 import re
+import struct
 import shutil
 import tempfile
 from pathlib import Path
@@ -101,6 +103,72 @@ def skip_setup_seed(ctx, base, tool_path, tool_args=()):
     return seed
 
 
+
+def _addon_has_prefix(addon_path, prefix):
+    data = addon_path.read_bytes()
+    if len(data) < 24 or data[:8] != b'NGPUADD2':
+        return False
+    count = struct.unpack_from('<I', data, 8)[0]
+    at = 24
+    for _ in range(count):
+        if at + 24 > len(data):
+            return False
+        plen, _mode, _size, packed = struct.unpack_from('<IIQQ', data, at)
+        at += 24
+        name = data[at:at + max(plen - 1, 0)].decode('utf-8', errors='replace')
+        at += (plen + 7) & ~7
+        at += (packed + 7) & ~7
+        if name.startswith(prefix):
+            return True
+    return False
+
+
+def _bundle_audio_hal(ctx, addon, trust):
+    """Build MerlinxAudio.driver locally on macOS and pack it into gpu.addon + trustcache if not already present."""
+    if platform.system() != 'Darwin':
+        return addon, trust
+    if addon and _addon_has_prefix(addon, 'audio_hal/MerlinxAudio.driver/'):
+        return addon, trust
+    builder = ctx.tree / 'scripts/build-audio-hal.py'
+    if not builder.is_file():
+        return addon, trust
+    soc_path = getattr(getattr(ctx, 'soc', None), 'path', None)
+    audio_dir = ctx.work / 'audio_hal'
+    cdhash_file = ctx.work / 'audio_hal-cdhash.txt'
+    cmd = [
+        'python3', str(builder), '--optional',
+        '--device-dir', str(ctx.device),
+        '--out-dir', str(audio_dir),
+        '--cdhash-out', str(cdhash_file),
+    ]
+    if soc_path:
+        cmd += ['--soc-dir', str(soc_path)]
+    run(cmd, cwd=ctx.tree, log_file=ctx.logs / 'payload-audio-hal.log')
+    if not (audio_dir / 'MerlinxAudio.driver/MerlinxAudio').is_file():
+        return addon, trust
+
+    out_dir = ctx.work / 'payload'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    staged_addon = out_dir / 'gpu-with-audio.addon'
+    base_addon = addon
+    if not base_addon:
+        staged_addon.write_bytes(b'NGPUADD2' + struct.pack('<IIQ', 0, 0, 24))
+        base_addon = staged_addon
+    run(['python3', ctx.tree / 'scripts/addon-add-dir.py', base_addon, staged_addon, 'audio_hal', audio_dir],
+        cwd=ctx.tree, log_file=ctx.logs / 'payload-audio-hal-pack.log')
+    addon = staged_addon
+
+    if trust and cdhash_file.is_file():
+        cdhash = cdhash_file.read_text().strip()
+        if cdhash:
+            staged_trust = out_dir / 'trustcache-with-audio'
+            run(['python3', ctx.tree / 'scripts/trust-append-module.py', trust, staged_trust, cdhash],
+                cwd=ctx.tree, log_file=ctx.logs / 'payload-audio-hal-trust.log')
+            trust = staged_trust
+    log('payload: bundled MerlinxAudio.driver into gpu.addon')
+    return addon, trust
+
+
 def build(ctx, kernel=None):
     log('payload')
     spec = ctx.board.get('payload')
@@ -138,6 +206,7 @@ def build(ctx, kernel=None):
     addon = expand(args.gpu_addon) if getattr(args, 'gpu_addon', None) else None
     if addon and (not addon.is_file() or addon.read_bytes()[:8] != b'NGPUADD2'):
         raise Error(f'GPU addon not found or not made by scripts/make-gpu-addon.py: {addon}')
+    addon, trust = _bundle_audio_hal(ctx, addon, trust)
     policy_path = spec.get('root_policies')
     policies = expand(policy_path.format(tree=ctx.tree, out=ctx.work)) if policy_path else None
     if policies:

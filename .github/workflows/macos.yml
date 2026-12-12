@@ -203,33 +203,10 @@ jobs:
         env:
           SOC_DIR: ${{ steps.check.outputs.soc }}
         run: |
-          audio_plist="package/MerlinxAudioDriver-Info.plist"
-          if [ ! -f "$audio_plist" ] && [ -f "device/package/MerlinxAudioDriver-Info.plist" ]; then
-            audio_plist="device/package/MerlinxAudioDriver-Info.plist"
-          fi
-          audio_src=""
-          audio_inc=""
-          if [ -n "$SOC_DIR" ] && [ -f "$SOC_DIR/audio/hal/mt6768_audio_plugin.c" ]; then
-            audio_src="$SOC_DIR/audio/hal/mt6768_audio_plugin.c"
-            audio_inc="$SOC_DIR/include"
-          elif [ -f "package/MerlinxAudioPlugin.c" ]; then
-            audio_src="package/MerlinxAudioPlugin.c"
-            audio_inc="package"
-          elif [ -f "device/package/MerlinxAudioPlugin.c" ]; then
-            audio_src="device/package/MerlinxAudioPlugin.c"
-            audio_inc="device/package"
-          fi
-          if [ -f "$audio_src" ] && [ -f "$audio_plist" ]; then
-            audio_dir="out/merlinx/audio_hal/MerlinxAudio.driver"
-            mkdir -p "$audio_dir"
-            xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -bundle -O2 \
-              -Wall -Wextra -Werror -I "$audio_inc" "$audio_src" \
-              -framework CoreFoundation -framework IOKit -o "$audio_dir/MerlinxAudio"
-            cp "$audio_plist" "$audio_dir/Info.plist"
-            codesign --force --sign - --pagesize 4096 --identifier org.dracen.MerlinxAudioDriver "$audio_dir/MerlinxAudio"
-            codesign --display --verbose=4 "$audio_dir/MerlinxAudio" 2>&1 | awk -F= '/^CDHash=/{print $2}' > out/merlinx/audio_hal-cdhash.txt
-            echo "MerlinxAudio.driver CDHash: $(cat out/merlinx/audio_hal-cdhash.txt)"
-          fi
+          python3 scripts/build-audio-hal.py --optional \
+            --soc-dir "$SOC_DIR" \
+            --out-dir out/merlinx/audio_hal \
+            --cdhash-out out/merlinx/audio_hal-cdhash.txt
 
       - name: Prepare inputs
         if: contains(inputs.steps, 'payload')
