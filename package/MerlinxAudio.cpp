@@ -72,6 +72,7 @@ constexpr uint32_t kAfeI2sCon3       = 0x004CU;
 constexpr uint32_t kAfeAddaDlSrc2C0  = 0x0108U;
 constexpr uint32_t kAfeAddaDlSrc2C1  = 0x010CU;
 constexpr uint32_t kAfeAddaUlDlCon0  = 0x0124U;
+constexpr uint32_t kAfeApll1TunerCfg = 0x03F0U;
 
 /* MT6768 SPI3 controller registers (0x11013000) */
 constexpr uint32_t kSpiCfg0          = 0x0000U;
@@ -92,8 +93,13 @@ constexpr uint32_t kCsPwrCtrl2       = 0x00002018U;
 constexpr uint32_t kCsPupPatchReg    = 0x00002084U;
 constexpr uint32_t kCsPllClkCtrl     = 0x00002C04U;
 constexpr uint32_t kCsGlobalClkCtrl  = 0x00002C0CU;
-constexpr uint32_t kCsBstVctrl1      = 0x00003800U;
 constexpr uint32_t kCsBstPeakCur     = 0x00003808U;
+constexpr uint32_t kCsBstCoeff       = 0x00003810U;
+constexpr uint32_t kCsBstSlopeLbst   = 0x00003814U;
+constexpr uint32_t kCsBstDcmCtrl     = 0x0000381CU;
+constexpr uint32_t kCsVimonResync    = 0x00004100U;
+constexpr uint32_t kCsErrata4310     = 0x00004310U;
+constexpr uint32_t kCsVpvbstFsSel    = 0x00004400U;
 constexpr uint32_t kCsSpEnables      = 0x00004800U;
 constexpr uint32_t kCsSpFormat       = 0x00004808U;
 constexpr uint32_t kCsSpRxSlot       = 0x00004820U;
@@ -101,6 +107,10 @@ constexpr uint32_t kCsSpRxWl         = 0x00004840U;
 constexpr uint32_t kCsDacPcm1Src     = 0x00004C00U;
 constexpr uint32_t kCsAmpDigVol      = 0x00006000U;
 constexpr uint32_t kCsAmpGainCtrl    = 0x00006C04U;
+constexpr uint32_t kCsIrq1Status1    = 0x00010010U;
+constexpr uint32_t kCsIrq1Status3    = 0x00010018U;
+constexpr uint32_t kCsIrq1Status4    = 0x0001001CU;
+constexpr uint32_t kCsDsp1CcmCtrl    = 0x02BC1000U;
 
 struct MmioRegion {
     IODeviceMemory *mem;
@@ -499,6 +509,15 @@ bool MerlinxAudioService::probeAndInitCs35l41()
     gpioSetOutput(gpio_.base, kGpioCs35l41Rst, true);
     IOSleep(5);
 
+    /* Wait for OTP_BOOT_DONE (IRQ1_STATUS4 bit 1) after reset release */
+    uint32_t irq4 = 0U;
+    for (unsigned i = 0; i < 20U; ++i) {
+        if (cs35l41Read(spi3_.base, kCsIrq1Status4, &irq4) && (irq4 & 0x2U) != 0U) {
+            break;
+        }
+        IOSleep(1);
+    }
+
     uint32_t devid = 0U;
     uint32_t revid = 0U;
     if (!cs35l41Read(spi3_.base, kCsDevid, &devid)) {
@@ -510,26 +529,34 @@ bool MerlinxAudioService::probeAndInitCs35l41()
         hdr_->cs35l41_revid = revid;
     }
     if (merlinx_usb_log_line) {
-        merlinx_usb_log_line("[AUDIO] CS35L41 probe devid=0x%08x revid=0x%08x\n", devid, revid);
+        merlinx_usb_log_line("[AUDIO] CS35L41 probe devid=0x%08x revid=0x%08x irq4=0x%x\n",
+                             devid, revid, irq4);
     }
     if ((devid & 0x000FFFFFU) != 0x00035A40U) {
         return false;
     }
 
-    /* Boost config (merlin.dts: 4.5A peak -> 0x39, safe VBST ~7V) */
-    cs35l41Write(spi3_.base, kCsBstPeakCur, 0x39U);
-    cs35l41Write(spi3_.base, kCsBstVctrl1, 0x28U);
+    /* Rev B2 errata sequence + halt unused Halo DSP core */
+    cs35l41Write(spi3_.base, kCsTestKey, 0x00000055U);
+    cs35l41Write(spi3_.base, kCsTestKey, 0x000000AAU);
+    cs35l41Write(spi3_.base, kCsVimonResync, 0x00000000U);
+    cs35l41Write(spi3_.base, kCsErrata4310, 0x00000000U);
+    cs35l41Write(spi3_.base, kCsVpvbstFsSel, 0x00000000U);
+    cs35l41Write(spi3_.base, kCsBstDcmCtrl, 0x00000051U);
+    cs35l41Write(spi3_.base, kCsDsp1CcmCtrl, 0x00000000U);
+    cs35l41Write(spi3_.base, kCsTestKey, 0x000000CCU);
+    cs35l41Write(spi3_.base, kCsTestKey, 0x00000033U);
 
-    /* PLL from SCLK = 1.536 MHz (48 kHz * 16-bit * 2ch):
-     * REFCLK_FREQ=0x1B at [10:5], PLL_CLK_SEL=0 (SCLK) at [2:0],
-     * PLL_CLK_EN at bit 4, PLL_OPENLOOP at bit 11. */
-    cs35l41Write(spi3_.base, kCsPllClkCtrl, (1U << 11) | (0x1BU << 5));
-    cs35l41Write(spi3_.base, kCsPllClkCtrl, (0x1BU << 5) | (1U << 4));
+    /* Internal boost config from merlinx.dts (1000 nH, 15 uF, 4500 mA -> 0x4A) */
+    cs35l41Write(spi3_.base, kCsBstCoeff, 0x00002424U);
+    cs35l41Write(spi3_.base, kCsBstSlopeLbst, 0x00007500U);
+    cs35l41Write(spi3_.base, kCsBstPeakCur, 0x0000004AU);
+
     /* Global sample rate = 48 kHz (CS35L41_GLOBAL_FS = 0x03) */
     cs35l41Write(spi3_.base, kCsGlobalClkCtrl, 0x03U);
 
     /* ASP I2S slave, 16-bit slot & word length, RX1=slot0, RX2=slot1 */
-    cs35l41Write(spi3_.base, kCsSpFormat, (16U << 24) | (2U << 8));
+    cs35l41Write(spi3_.base, kCsSpFormat, (16U << 24) | (16U << 16) | (2U << 8));
     cs35l41Write(spi3_.base, kCsSpRxWl, 16U);
     cs35l41Write(spi3_.base, kCsSpRxSlot, (1U << 8) | 0U);
     cs35l41Write(spi3_.base, kCsSpEnables, (1U << 16) | (1U << 17));
@@ -596,8 +623,13 @@ void MerlinxAudioService::startAfeDl1()
     wr32(afe_.base, kAudioTopCon0, top0);
 
     uint32_t top1 = rd32(afe_.base, kAudioTopCon1);
-    top1 &= ~(1U << 6); /* aud_i2s3_bclk */
+    /* Clear PDN for I2S1/2/3/4 BCLK (AFE_I2S_CON3 uses bit 7 = I2S4_BCLK!) */
+    top1 &= ~(0xFU << 4);
     wr32(afe_.base, kAudioTopCon1, top1);
+
+    /* Enable APLL1 tuner for low-jitter HD I2S3 mode (mt8183/mt6768 AFE) */
+    wr32(afe_.base, kAfeApll1TunerCfg, 0x00000832U);
+    wr32(afe_.base, kAfeApll1TunerCfg, 0x00000833U);
 
     /* Configure DL1 DMA ring (48 kHz, stereo 16-bit) */
     wr32(afe_.base, kAfeDl1Base, ringPa_);
@@ -626,15 +658,50 @@ void MerlinxAudioService::startAfeDl1()
     uint32_t dac0 = rd32(afe_.base, kAfeDacCon0);
     wr32(afe_.base, kAfeDacCon0, dac0 | (1U << 1) | 1U);
 
-    /* Power up CS35L41 global enable with Silicon pup_patch */
+    /* Power up CS35L41 PLL + Global Enable AFTER I2S3 BCK/LRCK are running */
     if (cs35l41Present_) {
+        IOSleep(2);
+        /* Lock PLL to active I2S3 SCLK = 1.536 MHz (REFCLK_FREQ=0x1B, SEL=0) */
+        cs35l41Write(spi3_.base, kCsPllClkCtrl, (1U << 11) | (0x1BU << 5));
+        cs35l41Write(spi3_.base, kCsPllClkCtrl, (0x1BU << 5));
+        cs35l41Write(spi3_.base, kCsPllClkCtrl, (0x1BU << 5) | (1U << 4));
+
+        /* Clear stale PUP/PDN/PLL_LOCK bits before global enable */
+        cs35l41Write(spi3_.base, kCsIrq1Status1, 0x03000000U);
+        cs35l41Write(spi3_.base, kCsIrq1Status3, 0x00000002U);
+
         cs35l41Write(spi3_.base, kCsTestKey, 0x00000055U);
         cs35l41Write(spi3_.base, kCsTestKey, 0x000000AAU);
         cs35l41Write(spi3_.base, kCsPupPatchReg, 0x002F1AA0U);
         cs35l41Write(spi3_.base, kCsTestKey, 0x000000CCU);
         cs35l41Write(spi3_.base, kCsTestKey, 0x00000033U);
+
         cs35l41Write(spi3_.base, kCsPwrCtrl1, 1U); /* GLOBAL_EN = 1 */
+        uint32_t irq1 = 0U;
+        for (unsigned i = 0; i < 30U; ++i) {
+            if (cs35l41Read(spi3_.base, kCsIrq1Status1, &irq1) && (irq1 & 0x01000000U) != 0U) {
+                break;
+            }
+            IOSleep(1);
+        }
+        cs35l41Write(spi3_.base, kCsIrq1Status1, 0x01000000U);
         updateCs35l41Volume(hdr_ ? hdr_->volume_q16 : 49152U, hdr_ ? hdr_->muted : 0U);
+
+        uint32_t pwr1 = 0U, pwr2 = 0U, pll = 0U, irq3 = 0U, vol = 0U;
+        cs35l41Read(spi3_.base, kCsPwrCtrl1, &pwr1);
+        cs35l41Read(spi3_.base, kCsPwrCtrl2, &pwr2);
+        cs35l41Read(spi3_.base, kCsPllClkCtrl, &pll);
+        cs35l41Read(spi3_.base, kCsIrq1Status3, &irq3);
+        cs35l41Read(spi3_.base, kCsAmpDigVol, &vol);
+        if (merlinx_usb_log_line) {
+            merlinx_usb_log_line(
+                "[AUDIO] CS35L41 st pwr1=0x%x pwr2=0x%x pll=0x%x irq1=0x%x irq3=0x%x vol=0x%x i2s3=0x%x top1=0x%x apll=0x%x/0x%x\n",
+                pwr1, pwr2, pll, irq1, irq3, vol,
+                rd32(afe_.base, kAfeI2sCon3),
+                rd32(afe_.base, kAudioTopCon1),
+                apmixed_.base ? rd32(apmixed_.base, kApll1Con0) : 0U,
+                apmixed_.base ? rd32(apmixed_.base, 0x028CU) : 0U);
+        }
     }
 
     if (hdr_) {
