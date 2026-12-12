@@ -512,7 +512,7 @@ bool MerlinxAudioService::probeAndInitCs35l41()
     if (merlinx_usb_log_line) {
         merlinx_usb_log_line("[AUDIO] CS35L41 probe devid=0x%08x revid=0x%08x\n", devid, revid);
     }
-    if ((devid & 0xFFFFFF00U) != 0x0035A400U) {
+    if ((devid & 0x000FFFFFU) != 0x00035A40U) {
         return false;
     }
 
@@ -520,11 +520,13 @@ bool MerlinxAudioService::probeAndInitCs35l41()
     cs35l41Write(spi3_.base, kCsBstPeakCur, 0x39U);
     cs35l41Write(spi3_.base, kCsBstVctrl1, 0x28U);
 
-    /* PLL from SCLK = 1.536 MHz (48 kHz * 16-bit * 2ch -> REFCLK_FREQ = 0x1B) */
-    cs35l41Write(spi3_.base, kCsPllClkCtrl, (1U << 11) | (0x1BU << 3));
-    cs35l41Write(spi3_.base, kCsPllClkCtrl, (0x1BU << 3) | (1U << 10));
-    /* Global sample rate = 48 kHz (0x09) */
-    cs35l41Write(spi3_.base, kCsGlobalClkCtrl, 0x09U);
+    /* PLL from SCLK = 1.536 MHz (48 kHz * 16-bit * 2ch):
+     * REFCLK_FREQ=0x1B at [10:5], PLL_CLK_SEL=0 (SCLK) at [2:0],
+     * PLL_CLK_EN at bit 4, PLL_OPENLOOP at bit 11. */
+    cs35l41Write(spi3_.base, kCsPllClkCtrl, (1U << 11) | (0x1BU << 5));
+    cs35l41Write(spi3_.base, kCsPllClkCtrl, (0x1BU << 5) | (1U << 4));
+    /* Global sample rate = 48 kHz (CS35L41_GLOBAL_FS = 0x03) */
+    cs35l41Write(spi3_.base, kCsGlobalClkCtrl, 0x03U);
 
     /* ASP I2S slave, 16-bit slot & word length, RX1=slot0, RX2=slot1 */
     cs35l41Write(spi3_.base, kCsSpFormat, (16U << 24) | (2U << 8));
@@ -685,6 +687,7 @@ IOReturn MerlinxAudioService::handleStart(uint32_t sampleRate, uint32_t routeMas
         if (hdr_) {
             hdr_->running = 1U;
             if (afe_.base) {
+                IODelay(500);
                 hdr_->afe_dl1_cur = rd32(afe_.base, kAfeDl1Cur);
             }
         }
@@ -705,14 +708,30 @@ IOReturn MerlinxAudioService::handleStop()
 {
     IOLockLock(lock_);
     if (running_) {
+        uint32_t dl1Cur = afe_.base ? rd32(afe_.base, kAfeDl1Cur) : 0U;
+        uint32_t dl1Delta = (dl1Cur >= ringPa_) ? (dl1Cur - ringPa_) : 0U;
+        uint32_t peak = 0U;
+        uint64_t wrFrames = 0ULL;
+        if (hdr_) {
+            wrFrames = hdr_->write_frame_pos;
+            const int16_t *pcm = reinterpret_cast<const int16_t *>(
+                reinterpret_cast<const uint8_t *>(hdr_) + MERLINX_AUDIO_RING_OFFSET);
+            const uint32_t samples = MERLINX_AUDIO_RING_FRAMES * MERLINX_AUDIO_CHANNELS;
+            for (uint32_t i = 0; i < samples; ++i) {
+                int32_t v = pcm[i];
+                uint32_t av = static_cast<uint32_t>(v < 0 ? -v : v);
+                if (av > peak) peak = av;
+            }
+        }
         stopAfeDl1();
         running_ = false;
         if (hdr_) {
             hdr_->running = 0U;
         }
         if (merlinx_usb_log_line) {
-            merlinx_usb_log_line("[AUDIO] Stop total_frames=%llu\n",
-                                 static_cast<unsigned long long>(totalFrames_));
+            merlinx_usb_log_line("[AUDIO] Stop dl1=0x%08x(+%u) wr=%llu peak=%u\n",
+                                 dl1Cur, dl1Delta,
+                                 static_cast<unsigned long long>(wrFrames), peak);
         }
     }
     IOLockUnlock(lock_);
@@ -722,15 +741,19 @@ IOReturn MerlinxAudioService::handleStop()
 IOReturn MerlinxAudioService::handleSetVolume(uint32_t volumeQ16, uint32_t muted)
 {
     IOLockLock(lock_);
+    uint32_t clampedVol = (volumeQ16 > 65536U) ? 65536U : volumeQ16;
+    uint32_t clampedMute = muted ? 1U : 0U;
+    bool changed = true;
     if (hdr_) {
-        hdr_->volume_q16 = (volumeQ16 > 65536U) ? 65536U : volumeQ16;
-        hdr_->muted = muted ? 1U : 0U;
+        changed = (hdr_->volume_q16 != clampedVol || hdr_->muted != clampedMute);
+        hdr_->volume_q16 = clampedVol;
+        hdr_->muted = clampedMute;
     }
     if (running_ && cs35l41Present_) {
-        updateCs35l41Volume(volumeQ16, muted);
+        updateCs35l41Volume(clampedVol, clampedMute);
     }
-    if (merlinx_usb_log_line) {
-        merlinx_usb_log_line("[AUDIO] vol=%u mute=%u\n", volumeQ16, muted ? 1U : 0U);
+    if (changed && merlinx_usb_log_line) {
+        merlinx_usb_log_line("[AUDIO] vol=%u mute=%u\n", clampedVol, clampedMute);
     }
     IOLockUnlock(lock_);
     return kIOReturnSuccess;
