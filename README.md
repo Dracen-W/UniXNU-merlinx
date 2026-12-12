@@ -23,11 +23,12 @@ UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 /
 | Touch (`FocalTechTouch-FT8719` + `MerlinxHidInput`) | Verified (`b7cd252`) | SPI0 firmware load (`stage 3/3 err 0`, `id8719 ver10`), live multi-touch (`FTS-HID`), and iPhone X bottom-edge Home Indicator / App Switcher gestures (`Touch Valid` + `FromEdgeTip` `0x800` hook). IRQ-pushed touch delivery planned in Step 4. |
 | Power / DVFS (`UniXNU-MT6768-common/power/`) | Verified (Phase 1) | CPU/GPU/CCI DVFS with MT6358 PMIC VSRAM/VPROC tracking, boot full-speed hold (`DISP FRAME 1 + 15s`), and touch-down boost work on hardware. **Step 4 target**: GPU touch-boost currently caps at `586 MHz` instead of `850 MHz`; thermal/sleep tuning deferred to Phase 2. |
 | USB Channel & Backlight | Planned (Step 4) | Mode A MUSB EP0 log/command channel works (`merlinx_usb_log.py`); bidirectional CDC-ECM / `usbmuxd` and panel backlight control are scheduled for Step 4. |
-| Audio & Volume HUD | Planned (Step 4) | Power/volume HID keys work, but `mediaserverd` exits periodically (`R1:7`) and Control Center volume slider is immobile until a CoreAudio `AudioServerPlugIn` (`Speaker`/`Hawking`/`Codec`) is wired. |
+| Audio & Volume HUD (`UniXNU-MT6768-common/audio/` + `MerlinxAudio`) | Verified (Step 4c) | End-to-end speaker playback verified on hardware via MT6768 AFE DL1 + I2S3 (`0x0A09`, 48 kHz 16-bit) + Cirrus Logic CS35L41 B2 SmartPA (SPI3) and CoreAudio `AudioServerPlugIn`; Volume HUD, hardware buttons, and Control Center slider all work. 3.5 mm jack/mic pending. |
 | Wi-Fi / Bluetooth / Battery / Cellular | Planned | Not implemented yet; upstream reference docs under `docs/` are intentionally retained for future phases. |
 
 ## Documentation Map
 
+- **[Hardware & Compatibility Matrix (`docs/merlinx/hardware-compatibility.md`)](docs/merlinx/hardware-compatibility.md)** — Panel/touch variants (FT8719 vs Novatek), CS35L41 SmartPA & fallback, and generic MT6768 eMMC 5.1 compatibility.
 - **[Status & Roadmap (`docs/merlinx/status-and-roadmap.md`)](docs/merlinx/status-and-roadmap.md)** — Hardware-verified milestones through Step 3c (`a237899`) and the Step 4 roadmap.
 - **[iOS 16.7.16 Pitfalls & Pain Points (`docs/merlinx/ios16-pitfalls-and-pain-points.md`)](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — Technical root causes recorded during `20H392` bring-up (datamigrator, Jetsam, eMMC stall, MT6358 rules, full-screen gestures, AMP `self-ipi`, OVL0 VBlank + GPU fence tearing, `shadow_splice` `SIGSEGV`, GPU DVFS `586 MHz` cap, audio contract).
 - **[Legacy iPadOS 17.7.11 Bring-Up Archive (`docs/merlinx/bringup-quirks-and-pitfalls.md`)](docs/merlinx/bringup-quirks-and-pitfalls.md)** — Historical bring-up notes from the earlier iPadOS 17.7.11 (`21H461`) phase.

@@ -1,6 +1,6 @@
 # UniXNU-merlinx 当前阶段与分步路线图（iOS 16.7.16 / `20H392`）
 
-返回：[README.zh-CN.md](../../README.zh-CN.md) | [README.md](../../README.md) | [技术痛点与踩坑记录](ios16-pitfalls-and-pain-points.md)
+返回：[README.zh-CN.md](../../README.zh-CN.md) | [README.md](../../README.md) | [技术痛点与踩坑记录](ios16-pitfalls-and-pain-points.md) | [设备硬件与兼容矩阵](hardware-compatibility.md)
 
 ## 1. 当前所处阶段（Step 3c 全部真机验收通过）
 
@@ -23,7 +23,7 @@
 | **Step 3c** | AMP 大小核、Mali IRQ、零撕裂 VSync 与 0-Respring | **已真机验证**（`a237899` / `Mali-G52@a8efb46` / `MaliMetal@763ffaa`） | `__ARM_AMP__=1` + `armcpu-self-ipi=1`；OVL0 双缓冲 + GPU fence 同步；Mali `intpol` `INTID 308`；`MaliMetal` `purgeHold` + `shadow_splice` 修复。 |
 | **Step 4a** | 动画流畅度与启动提速 | **下一步** | 修复 GPU DVFS 触摸提频停在 `586 MHz`（`tr=7`）未拉升至 `850 MHz` 的问题；触摸改为中断推送（`fts_board_irq_wait`）；启用 `cs-lazy=1` 缩短开机与应用冷启动耗时。 |
 | **Step 4b** | USB 双向通道与背光控制 | 后续排期 | 补齐 USB CDC-ECM / `usbmuxd` 双向通信；接入面板背光控制。 |
-| **Step 4c** | 音频路由与音量 HUD | 后续排期 | 用户态 CoreAudio `AudioServerPlugIn`（暴露 `Speaker`/`Hawking`/`Codec` 路由、适配 MT6768 13 MHz vs 24 MHz 时基，消除 `mediaserverd R1:7` 循环退出并解锁控制中心音量条）。 |
+| **Step 4c** | 音频路由、音量 HUD 与扬声器外放 | **已真机验证** | MT6768 AFE DL1 + I2S3（`0x0A09`）+ 通用 CoreAudio HAL 迁入 `UniXNU-MT6768-common`，`MerlinxAudio` 驱动 CS35L41 B2 SmartPA 真机发声，音量 HUD 与控制中心滑块完全正常。 |
 | **Step 4d** | Phase 2 温控/休眠与无线/电池 | 远期排期 | MT6768 8 路热敏温控（`0x1100b000`）与休眠功耗管理；PMIC 电池电量上报；MT6768 Connsys Wi-Fi / 蓝牙适配。 |
 
 ## 3. 子模块与关联仓库文档状态

@@ -165,6 +165,8 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f'board={name}\n')
               out.write(f'work={ctx.work}\n')
+              if getattr(ctx, 'soc', None) and getattr(ctx.soc, 'path', None):
+                  out.write(f'soc={ctx.soc.path}\n')
           PY
 
       - name: Install host tools
@@ -198,13 +200,23 @@ jobs:
           exit "$missing"
 
       - name: Build MerlinxAudio HAL driver
+        env:
+          SOC_DIR: ${{ steps.check.outputs.soc }}
         run: |
-          audio_src="package/MerlinxAudioPlugin.c"
           audio_plist="package/MerlinxAudioDriver-Info.plist"
-          audio_inc="package"
-          if [ ! -f "$audio_src" ] && [ -f "device/package/MerlinxAudioPlugin.c" ]; then
-            audio_src="device/package/MerlinxAudioPlugin.c"
+          if [ ! -f "$audio_plist" ] && [ -f "device/package/MerlinxAudioDriver-Info.plist" ]; then
             audio_plist="device/package/MerlinxAudioDriver-Info.plist"
+          fi
+          audio_src=""
+          audio_inc=""
+          if [ -n "$SOC_DIR" ] && [ -f "$SOC_DIR/audio/hal/mt6768_audio_plugin.c" ]; then
+            audio_src="$SOC_DIR/audio/hal/mt6768_audio_plugin.c"
+            audio_inc="$SOC_DIR/include"
+          elif [ -f "package/MerlinxAudioPlugin.c" ]; then
+            audio_src="package/MerlinxAudioPlugin.c"
+            audio_inc="package"
+          elif [ -f "device/package/MerlinxAudioPlugin.c" ]; then
+            audio_src="device/package/MerlinxAudioPlugin.c"
             audio_inc="device/package"
           fi
           if [ -f "$audio_src" ] && [ -f "$audio_plist" ]; then

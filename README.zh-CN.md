@@ -23,11 +23,12 @@
 | 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 已真机验证（`b7cd252`） | SPI0 固件加载（`stage 3/3 err 0`、`id8719 ver10`）、实时多点触控（`FTS-HID`）以及 iPhone X 底部 Home Indicator / 多任务边缘手势（`Touch Valid` + `FromEdgeTip` `0x800` hook）。中断推送留待 Step 4。 |
 | 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 已真机验证（Phase 1） | CPU/GPU/CCI DVFS 与 MT6358 PMIC 压差追踪、开机全速保持（`DISP FRAME 1 + 15s`）与触摸提频已跑通。**Step 4 重点**：修复 GPU 触摸提频停在 `586 MHz` 未拉升至 `850 MHz` 的问题；温控与休眠留待 Phase 2。 |
 | USB 双向通道与背光 | 计划中（Step 4） | Mode A MUSB EP0 日志/命令通道可用（`merlinx_usb_log.py`）；CDC-ECM / `usbmuxd` 双向通道与屏幕背光控制排入 Step 4。 |
-| 音频与音量 HUD | 计划中（Step 4） | 实体按键 HID 通路正常，但因缺少 CoreAudio `AudioServerPlugIn`（`Speaker`/`Hawking`/`Codec`），`mediaserverd` 仍会周期性退出（`R1:7`）且控制中心音量条不可拖动。 |
+| 音频与音量 HUD（`UniXNU-MT6768-common/audio/` + `MerlinxAudio`） | 已真机验证（Step 4c） | 端到端扬声器发声真机通过：MT6768 AFE DL1 + I2S3（`0x0A09`，48 kHz 16-bit）+ Cirrus Logic CS35L41 B2 SmartPA（SPI3）与 CoreAudio `AudioServerPlugIn` 全链路贯通，音量 HUD、实体音量键与控制中心滑块均正常；3.5 mm 耳机与麦克风留待后续。 |
 | Wi-Fi / 蓝牙 / 电池 / 基带 | 计划中 | 尚未进入开发阶段；`docs/` 下对应的上游通用参考文档已刻意保留供后续参考。 |
 
 ## 文档导航
 
+- **[设备硬件与兼容矩阵（`docs/merlinx/hardware-compatibility.md`）](docs/merlinx/hardware-compatibility.md)** — 屏幕/触控批次差异（FT8719 vs Novatek）、CS35L41 功放与安全降级、MT6768 eMMC 5.1 通用性与硬件自查命令。
 - **[当前阶段与路线图（`docs/merlinx/status-and-roadmap.md`）](docs/merlinx/status-and-roadmap.md)** — 截至 Step 3c（`a237899`）的真机验证里程碑与 Step 4 推进计划。
 - **[iOS 16.7.16 技术痛点与踩坑记录（`docs/merlinx/ios16-pitfalls-and-pain-points.md`）](docs/merlinx/ios16-pitfalls-and-pain-points.md)** — `20H392` 阶段实测踩坑与根因分析（`datamigrator`、Jetsam、eMMC 阻塞、MT6358 压差、全面屏手势、AMP `self-ipi`、OVL0 VBlank + GPU fence 撕裂、`shadow_splice` `SIGSEGV`、GPU 提频 `586 MHz` 上限、音量 HUD 路由等）。
 - **[iPadOS 17.7.11 早期移植归档（`docs/merlinx/bringup-quirks-and-pitfalls.md`）](docs/merlinx/bringup-quirks-and-pitfalls.md)** — 早期 iPadOS 17.7.11（`21H461`）阶段的完整踩坑历史记录。

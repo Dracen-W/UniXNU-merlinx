@@ -7,6 +7,7 @@ iPadOS 17.7.11 kernel.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -400,10 +401,16 @@ def compile_cxx_with_xnu_record(src_path: Path, dst_obj: Path, extra_flags=None)
     run(command, cwd=record['directory'])
 
 
+soc_env = os.environ.get('UNIXNU_SOC', '').strip()
+SOC_DIR = Path(soc_env) if soc_env else (ROOT / 'soc/mt6768')
+SOC_INC = SOC_DIR / 'include'
+SOC_AFE_C = SOC_DIR / 'audio/mt6768_afe.c'
+require(SOC_AFE_C.is_file(), f'Missing {SOC_AFE_C}; ensure UniXNU-MT6768-common is updated')
+
 hid_obj = OUT / 'MerlinxHidInput.o'
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxHidInput.cpp', hid_obj)
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxButtons.cpp', OUT / 'MerlinxButtons.o')
-compile_cxx_with_xnu_record(ROOT / 'package/MerlinxAudio.cpp', OUT / 'MerlinxAudio.o')
+compile_cxx_with_xnu_record(ROOT / 'package/MerlinxAudio.cpp', OUT / 'MerlinxAudio.o', extra_flags=['-I', str(SOC_INC)])
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxLegacyDisplay.cpp', OUT / 'MerlinxLegacyDisplay.o', extra_flags=cflags_for('DISPLAY', DW_CFG))
 compile_cxx_with_xnu_record(FTS_DIR / 'FtsProbe.cpp', OUT / 'FtsProbe.o', extra_flags=cflags_for('FOCALTECH', DW_CFG))
 
@@ -466,6 +473,12 @@ run([*c_common, '-c', FTS_DIR / 'FtsProtocol.c', '-o', OUT / 'FtsProtocol.o'])
 run([*c_common, '-c', FTS_DIR / 'FtsTouchCore.c', '-o', OUT / 'FtsTouchCore.o'])
 run([*c_common, '-c', FTS_DIR / 'FtsHid.c', '-o', OUT / 'FtsHid.o'])
 run([*c_common, '-c', fw_c, '-o', OUT / 'fts_firmware_blob.o'])
+run([
+    'xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk,
+    '-std=c11', '-mgeneral-regs-only', '-O2', '-fno-builtin', '-fno-common', '-mkernel',
+    '-Wall', '-Wextra', '-Werror', '-I', str(SOC_INC),
+    '-c', SOC_AFE_C, '-o', OUT / 'mt6768_afe.o',
+])
 
 llvm = Path('/opt/homebrew/opt/llvm/bin')
 if not (llvm / 'llvm-objcopy').is_file():
@@ -490,6 +503,7 @@ run([
     OUT / 'original-bindings.o',
     OUT / 'MerlinxButtons.o',
     OUT / 'MerlinxAudio.o',
+    OUT / 'mt6768_afe.o',
     OUT / 'MerlinxLegacyDisplay.o',
     OUT / 'FtsProbe.o',
     OUT / 'FtsProtocol.o',
@@ -509,7 +523,6 @@ sources = [
     ROOT / 'drivers/FocalTechTouch/FtsProbe.cpp',
     ROOT / 'package/MerlinxButtons.h',
     ROOT / 'package/MerlinxButtons.cpp',
-    ROOT / 'package/MerlinxAudioABI.h',
     ROOT / 'package/MerlinxAudio.h',
     ROOT / 'package/MerlinxAudio.cpp',
     ROOT / 'package/MerlinxHidInput.cpp',
