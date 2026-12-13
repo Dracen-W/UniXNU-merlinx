@@ -373,7 +373,7 @@ void MerlinxBacklight::writeHardwareLevel(uint32_t value)
             blEnabled_ = wantEn;
         }
         const uint32_t n = __atomic_fetch_add(&gHwLogCount, 1U, __ATOMIC_RELAXED);
-        if (n < 32U && merlinx_usb_log_line) {
+        if (n < 16U && merlinx_usb_log_line) {
             uint8_t rbLsb = 0U, rbMsb = 0U, rbMode = 0U;
             mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, &rbLsb);
             mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, &rbMsb);
@@ -455,6 +455,7 @@ void MerlinxBacklight::requestFired(OSObject *owner, IOTimerEventSource *)
         blLog("first CoreBrightness set", goal, ms, self->level_);
     }
     self->beginFade(goal, ms);
+    self->publishParameters(goal);
 }
 
 bool MerlinxBacklight::startBacklight(BacklightChip chip, uint32_t initialLevel,
@@ -520,7 +521,7 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
     }
 
     const uint32_t setIdx = __atomic_fetch_add(&gSetLogCount, 1U, __ATOMIC_RELAXED);
-    if (setIdx < 32U && merlinx_usb_log_line) {
+    if (setIdx < 8U && merlinx_usb_log_line) {
         if (OSCollectionIterator *it = OSCollectionIterator::withCollection(dict)) {
             while (const OSSymbol *k = OSDynamicCast(OSSymbol, it->getNextObject())) {
                 OSObject *v = dict->getObject(k);
@@ -555,6 +556,10 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
         const int32_t req = static_cast<int32_t>(lin->unsigned32BitValue());
         goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
         haveGoal = true;
+    } else if (OSNumber *lvl = OSDynamicCast(OSNumber, dict->getObject("backlight-level"))) {
+        const int32_t req = static_cast<int32_t>(lvl->unsigned32BitValue());
+        goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
+        haveGoal = true;
     } else if (OSDictionary *nested = OSDynamicCast(OSDictionary, dict->getObject("DisplayBrightness"))) {
         if (OSNumber *n = OSDynamicCast(OSNumber, nested->getObject("Nits"))) {
             goal = levelForNits(static_cast<int32_t>(n->unsigned32BitValue()));
@@ -576,7 +581,6 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
     const uint64_t packed = (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) | milliseconds;
     __atomic_store_n(&gPendingRequest, packed, __ATOMIC_RELEASE);
     requestTimer_->setTimeoutUS(1U);
-    publishParameters(goal);
     return kIOReturnSuccess;
 }
 
@@ -612,16 +616,24 @@ extern "C" void merlinx_backlight_start(void)
         blLog("i2c0 init failed", 0U, 0U, 0U);
         return;
     }
+    blLog("i2c0 timing", gHw.bus.timing.timing, gHw.bus.timing.clock_div,
+          gHw.bus.timing.preserved_from_hw ? 1U : 0U);
 
     BacklightChip chip = BacklightChip::None;
     uint32_t initialLevel = kMaxLevel / 2U;
     uint8_t savedCtrl = 0U;
     uint8_t bankMask = 0x03U;
     uint8_t id = 0U;
+    uint8_t lmId = 0U;
 
     /* Probe KTD3137 (0x37) first, then LM3697 (0x36). */
-    if (mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegDevId, &id) == MT6768_I2C_OK &&
-        id != 0x00U && id != 0xFFU) {
+    const int rcKtd = mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegDevId, &id);
+    const int rcLm = mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegRev, &lmId);
+    blLog("probe 0x37/0x36",
+          (static_cast<uint32_t>(rcKtd & 0xFF) << 8) | id,
+          (static_cast<uint32_t>(rcLm & 0xFF) << 8) | lmId, 0U);
+
+    if (rcKtd == MT6768_I2C_OK && id != 0x00U && id != 0xFFU) {
         uint8_t mode = kKtd3137ModeBlEn;
         uint8_t lsb = 0U;
         uint8_t msb = 0x80U;
@@ -637,7 +649,8 @@ extern "C" void merlinx_backlight_start(void)
         initialLevel = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07U);
         blLog("probed KTD3137", id, mode, initialLevel);
         blLog("KTD3137 ctrl/pwm/sta", ctrl, pwm, status);
-    } else if (mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegRev, &id) == MT6768_I2C_OK) {
+    } else if (rcLm == MT6768_I2C_OK) {
+        id = lmId;
         uint8_t en = 0x03U;
         uint8_t lsb = 0U;
         uint8_t msb = 0x80U;
