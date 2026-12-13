@@ -19,7 +19,6 @@
 
 extern "C" {
 void merlinx_usb_log_line(const char *fmt, ...) __attribute__((weak));
-void proc_selfname(char *buf, int size);
 }
 
 namespace {
@@ -47,8 +46,11 @@ constexpr uint8_t kLm3697RegCtrlEnable = 0x24U;
 /* Kinetic KTD3137 registers */
 constexpr uint8_t kKtd3137RegDevId     = 0x00U;
 constexpr uint8_t kKtd3137RegMode      = 0x02U;
+constexpr uint8_t kKtd3137RegControl   = 0x03U;
 constexpr uint8_t kKtd3137RegRatioLsb  = 0x04U;
 constexpr uint8_t kKtd3137RegRatioMsb  = 0x05U;
+constexpr uint8_t kKtd3137RegPwm       = 0x06U;
+constexpr uint8_t kKtd3137RegStatus    = 0x0AU;
 constexpr uint8_t kKtd3137ModeBlEn     = 0x01U;
 
 enum class BacklightChip : uint8_t {
@@ -72,14 +74,8 @@ struct I2cHwCtx {
 static I2cHwCtx gHw = {};
 static uint64_t gPendingRequest = 0ULL;
 static const OSMetaClass *gAppleBacklightClass = nullptr;
-static uint32_t gBbLogCount = 0U;
-
-static inline bool isBackboardd(void)
-{
-    char comm[32] = {};
-    proc_selfname(comm, static_cast<int>(sizeof(comm)));
-    return strcmp(comm, "backboardd") == 0 || strcmp(comm, "corebrightnessd") == 0;
-}
+static uint32_t gSetLogCount = 0U;
+static uint32_t gHwLogCount = 0U;
 
 static bool mapMmio(uint64_t pa, uint64_t size, MmioRegion *out)
 {
@@ -191,13 +187,8 @@ class MerlinxBacklight : public IOService {
     OSDeclareDefaultStructors(MerlinxBacklight)
 
 public:
-    using IOService::copyProperty;
-
     bool startBacklight(BacklightChip chip, uint32_t initialLevel, uint8_t savedCtrl, uint8_t bankMask);
     IOReturn setProperties(OSObject *properties) override;
-    OSObject *copyProperty(const OSSymbol *aKey) const override;
-    OSObject *copyProperty(const char *aKey) const override;
-    bool serializeProperties(OSSerialize *s) const override;
 
 private:
     IOWorkLoop *loop_ = nullptr;
@@ -229,43 +220,6 @@ private:
 };
 
 OSDefineMetaClassAndStructors(MerlinxBacklight, IOService)
-
-OSObject *MerlinxBacklight::copyProperty(const OSSymbol *aKey) const
-{
-    OSObject *res = IOService::copyProperty(aKey);
-    if (aKey && aKey->getCStringNoCopy() && isBackboardd()) {
-        const uint32_t n = __atomic_fetch_add(&gBbLogCount, 1U, __ATOMIC_RELAXED);
-        if (n < 96U && merlinx_usb_log_line) {
-            const char *cls = res ? res->getMetaClass()->getClassName() : "NULL";
-            merlinx_usb_log_line("[BL-BB] prop: %s -> %s\n", aKey->getCStringNoCopy(), cls);
-        }
-    }
-    return res;
-}
-
-OSObject *MerlinxBacklight::copyProperty(const char *aKey) const
-{
-    OSObject *res = IOService::copyProperty(aKey);
-    if (aKey && isBackboardd()) {
-        const uint32_t n = __atomic_fetch_add(&gBbLogCount, 1U, __ATOMIC_RELAXED);
-        if (n < 96U && merlinx_usb_log_line) {
-            const char *cls = res ? res->getMetaClass()->getClassName() : "NULL";
-            merlinx_usb_log_line("[BL-BB] cprop: %s -> %s\n", aKey, cls);
-        }
-    }
-    return res;
-}
-
-bool MerlinxBacklight::serializeProperties(OSSerialize *s) const
-{
-    if (isBackboardd()) {
-        const uint32_t n = __atomic_fetch_add(&gBbLogCount, 1U, __ATOMIC_RELAXED);
-        if (n < 96U && merlinx_usb_log_line) {
-            merlinx_usb_log_line("[BL-BB] serializeProperties\n");
-        }
-    }
-    return IOService::serializeProperties(s);
-}
 
 bool MerlinxBacklight::impersonateAppleARMBacklight()
 {
@@ -410,13 +364,23 @@ void MerlinxBacklight::writeHardwareLevel(uint32_t value)
     const bool wantEn = (value > 0U);
 
     if (chip_ == BacklightChip::Ktd3137) {
-        mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, lsb);
-        mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, msb);
+        const int rc1 = mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, lsb);
+        const int rc2 = mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, msb);
         if (wantEn != blEnabled_) {
             const uint8_t mode = wantEn ? static_cast<uint8_t>(savedCtrl_ | kKtd3137ModeBlEn)
                                         : static_cast<uint8_t>(savedCtrl_ & ~kKtd3137ModeBlEn);
             mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegMode, mode);
             blEnabled_ = wantEn;
+        }
+        const uint32_t n = __atomic_fetch_add(&gHwLogCount, 1U, __ATOMIC_RELAXED);
+        if (n < 32U && merlinx_usb_log_line) {
+            uint8_t rbLsb = 0U, rbMsb = 0U, rbMode = 0U;
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, &rbLsb);
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, &rbMsb);
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegMode, &rbMode);
+            const uint32_t rb = (static_cast<uint32_t>(rbMsb) << 3) | (rbLsb & 0x07U);
+            merlinx_usb_log_line("[BL] hw#%u val=0x%x rc=(%d,%d) rb=0x%x mode=0x%x\n",
+                                 n, value, rc1, rc2, rb, rbMode);
         }
     } else if (chip_ == BacklightChip::Lm3697) {
         if (bankMask_ & 0x01U) {
@@ -555,8 +519,30 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
         }
     }
 
+    const uint32_t setIdx = __atomic_fetch_add(&gSetLogCount, 1U, __ATOMIC_RELAXED);
+    if (setIdx < 32U && merlinx_usb_log_line) {
+        if (OSCollectionIterator *it = OSCollectionIterator::withCollection(dict)) {
+            while (const OSSymbol *k = OSDynamicCast(OSSymbol, it->getNextObject())) {
+                OSObject *v = dict->getObject(k);
+                const char *ks = k->getCStringNoCopy() ? k->getCStringNoCopy() : "?";
+                if (OSNumber *num = OSDynamicCast(OSNumber, v)) {
+                    merlinx_usb_log_line("[BL] set#%u %s=0x%x\n", setIdx, ks, num->unsigned32BitValue());
+                } else {
+                    const char *cls = v ? v->getMetaClass()->getClassName() : "NULL";
+                    merlinx_usb_log_line("[BL] set#%u %s=<%s>\n", setIdx, ks, cls);
+                }
+            }
+            it->release();
+        }
+    }
+
     if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
         goal = levelForNits(static_cast<int32_t>(nits->unsigned32BitValue()));
+        haveGoal = true;
+    } else if (OSNumber *milli = OSDynamicCast(OSNumber, dict->getObject("BrightnessMilliNits"))) {
+        const uint64_t scaled = (static_cast<uint64_t>(milli->unsigned32BitValue()) * kMaxLevel) /
+                                (static_cast<uint64_t>(kMaxNits) * 1000ULL);
+        goal = scaled > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(scaled);
         haveGoal = true;
     } else if (OSNumber *iomfb = OSDynamicCast(OSNumber, dict->getObject("IOMFBBrightnessLevel"))) {
         goal = levelForNits(static_cast<int32_t>(iomfb->unsigned32BitValue()));
@@ -640,12 +626,17 @@ extern "C" void merlinx_backlight_start(void)
         uint8_t lsb = 0U;
         uint8_t msb = 0x80U;
         mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegMode, &mode);
+        uint8_t ctrl = 0U, pwm = 0U, status = 0U;
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegControl, &ctrl);
         mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, &lsb);
         mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, &msb);
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegPwm, &pwm);
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegStatus, &status);
         chip = BacklightChip::Ktd3137;
         savedCtrl = mode;
         initialLevel = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07U);
         blLog("probed KTD3137", id, mode, initialLevel);
+        blLog("KTD3137 ctrl/pwm/sta", ctrl, pwm, status);
     } else if (mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegRev, &id) == MT6768_I2C_OK) {
         uint8_t en = 0x03U;
         uint8_t lsb = 0U;
