@@ -364,21 +364,34 @@ void MerlinxBacklight::publishCalibration()
         }
     }
 
-    OSDictionary *cal = OSDictionary::withCapacity(12);
+    OSDictionary *cal = OSDictionary::withCapacity(16);
     if (!cal) {
         return;
     }
     const struct {
         const char *key;
-        uint32_t fixed16;
+        uint64_t val;
+        unsigned bits;
     } fields[] = {
-        {"lMinProduct", kMinNits << 16}, {"lMidProduct", kMidNits << 16}, {"lMaxProduct", kMaxNits << 16},
-        {"lMinPanel",   kMinNits << 16}, {"lMidPanel",   kMidNits << 16}, {"lMaxPanel",   kMaxNits << 16},
-        {"iMinProduct", 0U},             {"iMidProduct", 0U},             {"iMaxProduct", 0U},
-        {"iMinPanel",   0U},             {"iMidPanel",   0U},             {"iMaxPanel",   0U},
+        {"lMinProduct",                kMinNits << 16, 32U},
+        {"lMidProduct",                kMidNits << 16, 32U},
+        {"lMaxProduct",                kMaxNits << 16, 32U},
+        {"lMinPanel",                  kMinNits << 16, 32U},
+        {"lMidPanel",                  kMidNits << 16, 32U},
+        {"lMaxPanel",                  kMaxNits << 16, 32U},
+        {"iMinProduct",                100ULL,         32U},
+        {"iMidProduct",                3750ULL,        32U},
+        {"iMaxProduct",                15000ULL,       32U},
+        {"iMinPanel",                  100ULL,         32U},
+        {"iMidPanel",                  3750ULL,        32U},
+        {"iMaxPanel",                  15000ULL,       32U},
+        {"current-for-max-backlight",  15000ULL,       32U},
+        {"current-for-mid-backlight",  3750ULL,        32U},
+        {"hardware-max-current-limit", 15000ULL,       32U},
+        {"milliAmps2NitsScaleFactor",  (static_cast<uint64_t>(kMaxNits) << 16) / 15ULL, 64U},
     };
     for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
-        if (OSNumber *num = OSNumber::withNumber(fields[i].fixed16, 32)) {
+        if (OSNumber *num = OSNumber::withNumber(fields[i].val, fields[i].bits)) {
             cal->setObject(fields[i].key, num);
             num->release();
         }
