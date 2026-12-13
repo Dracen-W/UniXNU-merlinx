@@ -405,12 +405,15 @@ soc_env = os.environ.get('UNIXNU_SOC', '').strip()
 SOC_DIR = Path(soc_env) if soc_env else (ROOT / 'soc/mt6768')
 SOC_INC = SOC_DIR / 'include'
 SOC_AFE_C = SOC_DIR / 'audio/mt6768_afe.c'
+SOC_I2C_C = SOC_DIR / 'i2c/mt6768_i2c.c'
 require(SOC_AFE_C.is_file(), f'Missing {SOC_AFE_C}; ensure UniXNU-MT6768-common is updated')
+require(SOC_I2C_C.is_file(), f'Missing {SOC_I2C_C}; ensure UniXNU-MT6768-common is updated')
 
 hid_obj = OUT / 'MerlinxHidInput.o'
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxHidInput.cpp', hid_obj)
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxButtons.cpp', OUT / 'MerlinxButtons.o')
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxAudio.cpp', OUT / 'MerlinxAudio.o', extra_flags=['-I', str(SOC_INC)])
+compile_cxx_with_xnu_record(ROOT / 'package/MerlinxBacklight.cpp', OUT / 'MerlinxBacklight.o', extra_flags=['-I', str(SOC_INC)])
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxLegacyDisplay.cpp', OUT / 'MerlinxLegacyDisplay.o', extra_flags=cflags_for('DISPLAY', DW_CFG))
 compile_cxx_with_xnu_record(FTS_DIR / 'FtsProbe.cpp', OUT / 'FtsProbe.o', extra_flags=cflags_for('FOCALTECH', DW_CFG))
 
@@ -479,6 +482,12 @@ run([
     '-Wall', '-Wextra', '-Werror', '-I', str(SOC_INC),
     '-c', SOC_AFE_C, '-o', OUT / 'mt6768_afe.o',
 ])
+run([
+    'xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk,
+    '-std=c11', '-mgeneral-regs-only', '-O2', '-fno-builtin', '-fno-common', '-mkernel',
+    '-Wall', '-Wextra', '-Werror', '-I', str(SOC_INC),
+    '-c', SOC_I2C_C, '-o', OUT / 'mt6768_i2c.o',
+])
 
 llvm = Path('/opt/homebrew/opt/llvm/bin')
 if not (llvm / 'llvm-objcopy').is_file():
@@ -504,6 +513,8 @@ run([
     OUT / 'MerlinxButtons.o',
     OUT / 'MerlinxAudio.o',
     OUT / 'mt6768_afe.o',
+    OUT / 'MerlinxBacklight.o',
+    OUT / 'mt6768_i2c.o',
     OUT / 'MerlinxLegacyDisplay.o',
     OUT / 'FtsProbe.o',
     OUT / 'FtsProtocol.o',
@@ -525,6 +536,8 @@ sources = [
     ROOT / 'package/MerlinxButtons.cpp',
     ROOT / 'package/MerlinxAudio.h',
     ROOT / 'package/MerlinxAudio.cpp',
+    ROOT / 'package/MerlinxBacklight.h',
+    ROOT / 'package/MerlinxBacklight.cpp',
     ROOT / 'package/MerlinxHidInput.cpp',
     ROOT / 'package/MerlinxLegacyDisplay.cpp',
     ROOT / 'scripts/data/merlinx-legacy-display-abi.json',

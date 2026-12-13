@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Board-specific panel backlight service for Xiaomi Redmi Note 9 (merlinx, MT6768):
+// uses UniXNU-MT6768-common's I2C v2 PIO/FIFO driver on i2c0@11007000 to drive
+// either Kinetic KTD3137 (0x37) or TI LM3697 (0x36), and presents itself as
+// AppleARMBacklight for iOS 16 CoreBrightness / backboardd.
+#include "MerlinxBacklight.h"
+#include "mt6768_i2c/mt6768_i2c.h"
+
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
+#include <kern/clock.h>
+#include <pexpert/pexpert.h>
+#include <stdint.h>
+#include <string.h>
+
+extern "C" {
+void merlinx_usb_log_line(const char *fmt, ...) __attribute__((weak));
+}
+
+namespace {
+
+/* Panel luminance & 11-bit hardware brightness range (6.53" IPS LCD). */
+constexpr uint32_t kMaxLevel     = 2047U;
+constexpr uint32_t kMinNits      = 2U;
+constexpr uint32_t kMidNits      = 120U;
+constexpr uint32_t kMaxNits      = 450U;
+constexpr uint32_t kFadeStepMs   = 16U;
+constexpr uint32_t kMaxFadeMs    = 5000U;
+
+/* Board backlight I2C 7-bit addresses on i2c0@11007000 (merlinx.dts). */
+constexpr uint8_t kAddrLm3697    = 0x36U;
+constexpr uint8_t kAddrKtd3137   = 0x37U;
+
+/* TI LM3697 registers */
+constexpr uint8_t kLm3697RegRev        = 0x00U;
+constexpr uint8_t kLm3697RegCtrlALsb   = 0x20U;
+constexpr uint8_t kLm3697RegCtrlAMsb   = 0x21U;
+constexpr uint8_t kLm3697RegCtrlBLsb   = 0x22U;
+constexpr uint8_t kLm3697RegCtrlBMsb   = 0x23U;
+constexpr uint8_t kLm3697RegCtrlEnable = 0x24U;
+
+/* Kinetic KTD3137 registers */
+constexpr uint8_t kKtd3137RegDevId     = 0x00U;
+constexpr uint8_t kKtd3137RegMode      = 0x02U;
+constexpr uint8_t kKtd3137RegRatioLsb  = 0x04U;
+constexpr uint8_t kKtd3137RegRatioMsb  = 0x05U;
+constexpr uint8_t kKtd3137ModeBlEn     = 0x01U;
+
+enum class BacklightChip : uint8_t {
+    None = 0,
+    Ktd3137,
+    Lm3697,
+};
+
+struct MmioRegion {
+    IODeviceMemory *mem;
+    IOMemoryMap *map;
+    volatile uint8_t *base;
+};
+
+struct I2cHwCtx {
+    MmioRegion infra;
+    MmioRegion i2c0;
+    mt6768_i2c_t bus;
+};
+
+static I2cHwCtx gHw = {};
+static uint64_t gPendingRequest = 0ULL;
+static const OSMetaClass *gAppleBacklightClass = nullptr;
+
+static bool mapMmio(uint64_t pa, uint64_t size, MmioRegion *out)
+{
+    if (out->base) {
+        return true;
+    }
+    IODeviceMemory *mem = IODeviceMemory::withRange(
+        static_cast<IOPhysicalAddress>(pa), static_cast<IOByteCount>(size));
+    if (!mem) {
+        return false;
+    }
+    IOMemoryMap *map = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
+    if (!map || !map->getVirtualAddress()) {
+        OSSafeReleaseNULL(map);
+        mem->release();
+        return false;
+    }
+    out->mem = mem;
+    out->map = map;
+    out->base = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+    return true;
+}
+
+static inline uint32_t rd32(volatile uint8_t *base, uint32_t off)
+{
+    uint32_t v = *reinterpret_cast<volatile uint32_t *>(base + off);
+    __asm__ volatile("dmb ld" ::: "memory");
+    return v;
+}
+
+static inline void wr32(volatile uint8_t *base, uint32_t off, uint32_t val)
+{
+    __asm__ volatile("dmb st" ::: "memory");
+    *reinterpret_cast<volatile uint32_t *>(base + off) = val;
+}
+
+static uint32_t i2cReadReg(void *ctx, uint32_t off)
+{
+    auto *hw = static_cast<I2cHwCtx *>(ctx);
+    return rd32(hw->i2c0.base, off);
+}
+
+static void i2cWriteReg(void *ctx, uint32_t off, uint32_t val)
+{
+    auto *hw = static_cast<I2cHwCtx *>(ctx);
+    wr32(hw->i2c0.base, off, val);
+}
+
+static void i2cWriteInfra(void *ctx, uint32_t off, uint32_t val)
+{
+    auto *hw = static_cast<I2cHwCtx *>(ctx);
+    wr32(hw->infra.base, off, val);
+}
+
+static void i2cUdelay(void *, uint32_t us)
+{
+    IODelay(us);
+}
+
+static inline uint64_t nowAbs(void)
+{
+    uint64_t t = 0;
+    clock_get_uptime(&t);
+    return t;
+}
+
+static inline void blLog(const char *msg, uint32_t a, uint32_t b, uint32_t c)
+{
+    if (merlinx_usb_log_line) {
+        merlinx_usb_log_line("[BL] %s (0x%x, 0x%x, 0x%x)\n", msg, a, b, c);
+    }
+}
+
+static uint32_t levelForNits(int32_t fixed16)
+{
+    if (fixed16 <= 0) {
+        return 0U;
+    }
+    const uint64_t scale = static_cast<uint64_t>(kMaxNits) << 16;
+    const uint64_t scaled = (static_cast<uint64_t>(fixed16) * kMaxLevel + scale / 2U) / scale;
+    if (scaled < 1U) {
+        return 1U;
+    }
+    return scaled > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(scaled);
+}
+
+} // namespace
+
+class MerlinxBacklight : public IOService {
+    OSDeclareDefaultStructors(MerlinxBacklight)
+
+public:
+    bool startBacklight(BacklightChip chip, uint32_t initialLevel, uint8_t savedCtrl, uint8_t bankMask);
+    IOReturn setProperties(OSObject *properties) override;
+
+private:
+    IOWorkLoop *loop_ = nullptr;
+    IOTimerEventSource *requestTimer_ = nullptr;
+    IOTimerEventSource *fadeTimer_ = nullptr;
+
+    BacklightChip chip_ = BacklightChip::None;
+    uint8_t savedCtrl_ = 0U;
+    uint8_t bankMask_ = 0x03U;
+    bool blEnabled_ = true;
+    bool loggedFirstSet_ = false;
+
+    uint32_t level_ = kMaxLevel / 2U;
+    uint32_t from_ = kMaxLevel / 2U;
+    uint32_t to_ = kMaxLevel / 2U;
+    uint64_t fadeStart_ = 0ULL;
+    uint64_t fadePeriod_ = 0ULL;
+
+    static const OSMetaClass *appleMetaClass(const OSMetaClassBase *) { return gAppleBacklightClass; }
+
+    bool impersonateAppleARMBacklight();
+    void publishParameters(uint32_t value);
+    void publishCalibration();
+    void writeHardwareLevel(uint32_t value);
+    void beginFade(uint32_t goal, uint32_t milliseconds);
+
+    static void requestFired(OSObject *owner, IOTimerEventSource *sender);
+    static void fadeStep(OSObject *owner, IOTimerEventSource *sender);
+};
+
+OSDefineMetaClassAndStructors(MerlinxBacklight, IOService)
+
+bool MerlinxBacklight::impersonateAppleARMBacklight()
+{
+    enum { kVtableSlots = 320, kGetMetaClassSlot = 7 };
+    const OSSymbol *name = OSSymbol::withCString("AppleARMBacklight");
+    gAppleBacklightClass = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+    OSSafeReleaseNULL(name);
+    if (!gAppleBacklightClass) {
+        return false;
+    }
+    uintptr_t *copy = static_cast<uintptr_t *>(IOMalloc(kVtableSlots * sizeof(uintptr_t)));
+    if (!copy) {
+        return false;
+    }
+    memcpy(copy, *reinterpret_cast<uintptr_t **>(this), kVtableSlots * sizeof(uintptr_t));
+    copy[kGetMetaClassSlot] = reinterpret_cast<uintptr_t>(&appleMetaClass);
+    __asm__ volatile("dmb ish" ::: "memory");
+    *reinterpret_cast<uintptr_t **>(this) = copy;
+    return true;
+}
+
+void MerlinxBacklight::publishParameters(uint32_t value)
+{
+    OSDictionary *brightness = OSDictionary::withCapacity(3);
+    OSDictionary *milliNits = OSDictionary::withCapacity(3);
+    OSDictionary *parameters = OSDictionary::withCapacity(2);
+    OSNumber *min = OSNumber::withNumber(0ULL, 32);
+    OSNumber *max = OSNumber::withNumber(kMaxLevel, 32);
+    OSNumber *cur = OSNumber::withNumber(value, 32);
+    OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32);
+    OSNumber *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
+    OSNumber *curMilli = OSNumber::withNumber(
+        static_cast<uint64_t>(value) * kMaxNits * 1000ULL / kMaxLevel, 32);
+
+    if (brightness && milliNits && parameters && min && max && cur &&
+        minMilli && maxMilli && curMilli) {
+        brightness->setObject("min", min);
+        brightness->setObject("max", max);
+        brightness->setObject("value", cur);
+        milliNits->setObject("min", minMilli);
+        milliNits->setObject("max", maxMilli);
+        milliNits->setObject("value", curMilli);
+        parameters->setObject("brightness", brightness);
+        parameters->setObject("BrightnessMilliNits", milliNits);
+        setProperty("IODisplayParameters", parameters);
+    }
+
+    OSSafeReleaseNULL(min);
+    OSSafeReleaseNULL(max);
+    OSSafeReleaseNULL(cur);
+    OSSafeReleaseNULL(minMilli);
+    OSSafeReleaseNULL(maxMilli);
+    OSSafeReleaseNULL(curMilli);
+    OSSafeReleaseNULL(brightness);
+    OSSafeReleaseNULL(milliNits);
+    OSSafeReleaseNULL(parameters);
+}
+
+void MerlinxBacklight::publishCalibration()
+{
+    const int32_t table[3] = {
+        static_cast<int32_t>(kMinNits << 16),
+        static_cast<int32_t>(kMidNits << 16),
+        static_cast<int32_t>(kMaxNits << 16),
+    };
+    if (OSData *marketing = OSData::withBytes(table, sizeof(table))) {
+        setProperty("backlight-marketing-table", marketing);
+        marketing->release();
+    }
+    if (OSData *lmax = OSData::withBytes(&table[2], sizeof(table[2]))) {
+        setProperty("LmaxProduct", lmax);
+        lmax->release();
+    }
+    if (OSNumber *lmin = OSNumber::withNumber(kMinNits, 32)) {
+        setProperty("LminProduct", lmin);
+        lmin->release();
+    }
+    if (OSNumber *lmid = OSNumber::withNumber(kMidNits, 32)) {
+        setProperty("LmidProduct", lmid);
+        lmid->release();
+    }
+
+    OSDictionary *cal = OSDictionary::withCapacity(6);
+    if (!cal) {
+        return;
+    }
+    const struct {
+        const char *key;
+        uint32_t nits;
+    } fields[6] = {
+        {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
+        {"lMinPanel",   kMinNits}, {"lMidPanel",   kMidNits}, {"lMaxPanel",   kMaxNits},
+    };
+    for (unsigned i = 0; i < 6; ++i) {
+        if (OSNumber *num = OSNumber::withNumber(static_cast<uint64_t>(fields[i].nits) << 16, 32)) {
+            cal->setObject(fields[i].key, num);
+            num->release();
+        }
+    }
+    setProperty("backlight-calibration-parameters", cal);
+    cal->release();
+}
+
+void MerlinxBacklight::writeHardwareLevel(uint32_t value)
+{
+    if (value > kMaxLevel) {
+        value = kMaxLevel;
+    }
+    const uint8_t lsb = static_cast<uint8_t>(value & 0x07U);
+    const uint8_t msb = static_cast<uint8_t>((value >> 3) & 0xFFU);
+    const bool wantEn = (value > 0U);
+
+    if (chip_ == BacklightChip::Ktd3137) {
+        mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, lsb);
+        mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, msb);
+        if (wantEn != blEnabled_) {
+            const uint8_t mode = wantEn ? static_cast<uint8_t>(savedCtrl_ | kKtd3137ModeBlEn)
+                                        : static_cast<uint8_t>(savedCtrl_ & ~kKtd3137ModeBlEn);
+            mt6768_i2c_reg_write8(&gHw.bus, kAddrKtd3137, kKtd3137RegMode, mode);
+            blEnabled_ = wantEn;
+        }
+    } else if (chip_ == BacklightChip::Lm3697) {
+        if (bankMask_ & 0x01U) {
+            mt6768_i2c_reg_write8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlALsb, lsb);
+            mt6768_i2c_reg_write8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlAMsb, msb);
+        }
+        if (bankMask_ & 0x02U) {
+            mt6768_i2c_reg_write8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlBLsb, lsb);
+            mt6768_i2c_reg_write8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlBMsb, msb);
+        }
+        if (wantEn != blEnabled_) {
+            const uint8_t en = wantEn ? static_cast<uint8_t>(savedCtrl_ | bankMask_)
+                                      : static_cast<uint8_t>(savedCtrl_ & ~bankMask_);
+            mt6768_i2c_reg_write8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlEnable, en);
+            blEnabled_ = wantEn;
+        }
+    }
+}
+
+void MerlinxBacklight::fadeStep(OSObject *owner, IOTimerEventSource *sender)
+{
+    auto *self = static_cast<MerlinxBacklight *>(owner);
+    if (!self) {
+        return;
+    }
+    const uint64_t elapsed = nowAbs() - self->fadeStart_;
+    uint32_t next = self->to_;
+    if (self->fadePeriod_ > 0ULL && elapsed < self->fadePeriod_) {
+        const int64_t delta = static_cast<int64_t>(self->to_) - static_cast<int64_t>(self->from_);
+        next = static_cast<uint32_t>(
+            static_cast<int64_t>(self->from_) +
+            (delta * static_cast<int64_t>(elapsed)) / static_cast<int64_t>(self->fadePeriod_));
+    }
+    if (next != self->level_) {
+        self->writeHardwareLevel(next);
+        self->level_ = next;
+    }
+    if (next != self->to_) {
+        sender->setTimeoutMS(kFadeStepMs);
+    }
+}
+
+void MerlinxBacklight::beginFade(uint32_t goal, uint32_t milliseconds)
+{
+    fadeTimer_->cancelTimeout();
+    from_ = level_;
+    to_ = goal;
+    fadeStart_ = nowAbs();
+    if (milliseconds == 0U) {
+        fadePeriod_ = 0ULL;
+    } else {
+        nanoseconds_to_absolutetime(
+            static_cast<uint64_t>(milliseconds) * NSEC_PER_MSEC, &fadePeriod_);
+    }
+    fadeStep(this, fadeTimer_);
+}
+
+void MerlinxBacklight::requestFired(OSObject *owner, IOTimerEventSource *)
+{
+    auto *self = static_cast<MerlinxBacklight *>(owner);
+    if (!self) {
+        return;
+    }
+    const uint64_t req = __atomic_exchange_n(&gPendingRequest, 0ULL, __ATOMIC_ACQ_REL);
+    if ((req & (1ULL << 63)) == 0ULL) {
+        return;
+    }
+    const uint32_t goal = static_cast<uint32_t>((req >> 16) & 0xFFFFU);
+    const uint32_t ms = static_cast<uint32_t>(req & 0xFFFFU);
+    if (!self->loggedFirstSet_) {
+        self->loggedFirstSet_ = true;
+        blLog("first CoreBrightness set", goal, ms, self->level_);
+    }
+    self->beginFade(goal, ms);
+}
+
+bool MerlinxBacklight::startBacklight(BacklightChip chip, uint32_t initialLevel,
+                                      uint8_t savedCtrl, uint8_t bankMask)
+{
+    chip_ = chip;
+    savedCtrl_ = savedCtrl;
+    bankMask_ = bankMask ? bankMask : 0x03U;
+    level_ = from_ = to_ = (initialLevel <= kMaxLevel && initialLevel > 0U)
+                               ? initialLevel
+                               : (kMaxLevel / 2U);
+    blEnabled_ = (level_ > 0U);
+
+    loop_ = IOWorkLoop::workLoop();
+    requestTimer_ = IOTimerEventSource::timerEventSource(this, &MerlinxBacklight::requestFired);
+    fadeTimer_ = IOTimerEventSource::timerEventSource(this, &MerlinxBacklight::fadeStep);
+    if (!loop_ || !requestTimer_ || !fadeTimer_) {
+        return false;
+    }
+    if (loop_->addEventSource(requestTimer_) != kIOReturnSuccess ||
+        loop_->addEventSource(fadeTimer_) != kIOReturnSuccess) {
+        return false;
+    }
+
+    uint32_t control = 1U;
+    PE_parse_boot_argn("backlight-control", &control, sizeof(control));
+    const bool impersonated = (control == 1U) && impersonateAppleARMBacklight();
+    if (impersonated) {
+        setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd");
+        setProperty("backlight-control", true);
+        const uint8_t force = 1U;
+        if (OSData *data = OSData::withBytes(&force, sizeof(force))) {
+            setProperty("force-brightness-control", data);
+            data->release();
+        }
+    }
+
+    publishCalibration();
+    publishParameters(level_);
+    registerService();
+    blLog(chip_ == BacklightChip::Ktd3137 ? "KTD3137 ready" : "LM3697 ready",
+          level_, savedCtrl_, impersonated ? 1U : 0U);
+    return true;
+}
+
+IOReturn MerlinxBacklight::setProperties(OSObject *properties)
+{
+    OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+    if (!dict) {
+        return kIOReturnBadArgument;
+    }
+
+    uint32_t goal = level_;
+    uint64_t milliseconds = 0ULL;
+    bool haveGoal = false;
+
+    if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
+        goal = levelForNits(static_cast<int32_t>(nits->unsigned32BitValue()));
+        haveGoal = true;
+    } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
+        OSNumber *fadePeriod = OSDynamicCast(OSNumber, dict->getObject("FadePeriod"));
+        const int32_t req = static_cast<int32_t>(brt->unsigned32BitValue());
+        goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
+        milliseconds = fadePeriod ? ((static_cast<uint64_t>(fadePeriod->unsigned32BitValue()) * 1000ULL) >> 16) : 0ULL;
+        if (milliseconds > kMaxFadeMs) {
+            milliseconds = kMaxFadeMs;
+        }
+        haveGoal = true;
+    }
+
+    if (!haveGoal) {
+        return kIOReturnSuccess;
+    }
+
+    const uint64_t packed = (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) | milliseconds;
+    __atomic_store_n(&gPendingRequest, packed, __ATOMIC_RELEASE);
+    requestTimer_->setTimeoutUS(1U);
+    publishParameters(goal);
+    return kIOReturnSuccess;
+}
+
+static MerlinxBacklight *gBacklightService = nullptr;
+
+extern "C" void merlinx_backlight_start(void)
+{
+    if (gBacklightService) {
+        return;
+    }
+
+    uint32_t enableBl = 1U;
+    PE_parse_boot_argn("merlinx-bl", &enableBl, sizeof(enableBl));
+    if (enableBl == 0U) {
+        blLog("disabled by merlinx-bl=0", 0U, 0U, 0U);
+        return;
+    }
+
+    if (!mapMmio(MT6768_I2C_INFRACFG_PA, MT6768_I2C_MMIO_SIZE, &gHw.infra) ||
+        !mapMmio(MT6768_I2C0_PA, MT6768_I2C_MMIO_SIZE, &gHw.i2c0)) {
+        blLog("MMIO map failed", 0U, 0U, 0U);
+        return;
+    }
+
+    mt6768_i2c_ops_t ops = {};
+    ops.ctx = &gHw;
+    ops.read_i2c = i2cReadReg;
+    ops.write_i2c = i2cWriteReg;
+    ops.write_infra = i2cWriteInfra;
+    ops.udelay = i2cUdelay;
+
+    if (mt6768_i2c_init(&gHw.bus, &ops, true) != MT6768_I2C_OK) {
+        blLog("i2c0 init failed", 0U, 0U, 0U);
+        return;
+    }
+
+    BacklightChip chip = BacklightChip::None;
+    uint32_t initialLevel = kMaxLevel / 2U;
+    uint8_t savedCtrl = 0U;
+    uint8_t bankMask = 0x03U;
+    uint8_t id = 0U;
+
+    /* Probe KTD3137 (0x37) first, then LM3697 (0x36). */
+    if (mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegDevId, &id) == MT6768_I2C_OK &&
+        id != 0x00U && id != 0xFFU) {
+        uint8_t mode = kKtd3137ModeBlEn;
+        uint8_t lsb = 0U;
+        uint8_t msb = 0x80U;
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegMode, &mode);
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioLsb, &lsb);
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegRatioMsb, &msb);
+        chip = BacklightChip::Ktd3137;
+        savedCtrl = mode;
+        initialLevel = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07U);
+        blLog("probed KTD3137", id, mode, initialLevel);
+    } else if (mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegRev, &id) == MT6768_I2C_OK) {
+        uint8_t en = 0x03U;
+        uint8_t lsb = 0U;
+        uint8_t msb = 0x80U;
+        mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlEnable, &en);
+        bankMask = (en & 0x03U) ? static_cast<uint8_t>(en & 0x03U) : 0x03U;
+        if (bankMask & 0x01U) {
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlALsb, &lsb);
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlAMsb, &msb);
+        } else {
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlBLsb, &lsb);
+            mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegCtrlBMsb, &msb);
+        }
+        chip = BacklightChip::Lm3697;
+        savedCtrl = en;
+        initialLevel = (static_cast<uint32_t>(msb) << 3) | (lsb & 0x07U);
+        blLog("probed LM3697", id, en, initialLevel);
+    } else {
+        blLog("no backlight IC on i2c0", gHw.bus.timing.timing,
+              gHw.bus.timing.preserved_from_hw ? 1U : 0U, 0U);
+        return;
+    }
+
+    MerlinxBacklight *service = OSTypeAlloc(MerlinxBacklight);
+    if (!service || !service->init() || !service->attach(IOService::getPlatform()) ||
+        !service->startBacklight(chip, initialLevel, savedCtrl, bankMask)) {
+        if (service) {
+            service->release();
+        }
+        blLog("service start failed", 0U, 0U, 0U);
+        return;
+    }
+    gBacklightService = service;
+}
