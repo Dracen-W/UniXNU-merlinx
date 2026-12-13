@@ -47,7 +47,7 @@
    - **主因（GPU/CPU `IOSurface` 竞态）**：iOS `backboardd` 在 Metal command buffer 进入 `scheduled`（而非 Mali-G52 完成渲染）时就提交 `IOMobileFramebufferSwapSubmit`。此前 CPU 拷贝路径从未调用 `gpuWrote()`，且 `Mali-G52` 未导出全局 fence 钩子，导致 CPU 把半渲染帧直接拷入 OVL0。修复：在 `Mali-G52` 导出 `native_adreno_fences`（`cd31fe9`）与 `native_adreno_fences_detail`（`a8efb46`，避免被 `MerlinxStubs.c` 弱符号返回 `0` 遮蔽），并在 `NativeLegacyDisplay` 拷贝前检查 `gpuWrote(request)`（`126f907`/`a237899`）。
    - **次因（OVL0 VBlank 窗口过冲）**：MT6768 OVL0 运行在 shadow register 模式（`OVL_EN=0x1`，SOF 锁存新地址）。先等 VBlank 再写地址会因 `IOSleep(1)`（~1 ms）越过仅 ~0.15–0.30 ms 的 VBlank 窗口而落入活跃扫描期（`sta=0x1e`）。修复：恢复 **Write-then-Wait**（先写 `OVL_L3_ADDR` 再等 `FME_CPL`），真机实测 `sync=600 tmo=0`、`gpu_waits=436/600`，画面零撕裂。
 3. **SpringBoard 多任务 `SIGSEGV` Respring**：在修复 `purgeHold:NO` 配对泄漏（`MaliMetal@d722306`）与 `IOSurface` usecount 锁页（`MaliMetal@f02d274`）后，非 64 字节行对齐的 `IOSurface`（如 `756×1638` 多任务卡片，`bytesPerRow = 3024`）仍会触发 `metal2vulkan` 异步 CPU `shadow_splice`（`MergeDrain::run -> store_differing`）访问已解映射 VA 崩溃。通过 `patches/metal2vulkan/0001-ios-disable-host-shadow-splice.patch`（`MaliMetal@763ffaa`）将其留在 GPU `ShadowMerge` 路径后实现 **0 Respring**。
-4. **剩余动画卡顿（Step 4a 目标）**：最新 340 秒真机日志显示，在高频触摸与动画期间，CPU 已正常拉满至 `A75=2000 MHz` / `A55=1700 MHz`，但 **GPU DVFS 仅停留在 `586 MHz`（全程仅 7 次切频）** 而未回升至 `850 MHz`，导致 `gpu_waits` 峰值飙到 `75–203 ms`。将在 Step 4a 配合中断推送触摸与 `cs-lazy=1` 一并优化。
+4. **GPU 提频卡在 `586 MHz`（已由 `UniXNU-MT6768-common@713890e` 解决）**：Step 3c 真机日志曾出现高频动画期间 GPU DVFS 停在 `586 MHz` 的问题；现已合入 `400–850 MHz` 无级 DDS 调频（`CONFIG_XNU_DW_GPUFREQ_MAX_KHZ=850000` 临时锁在 `850 MHz`，计划在 Phase 2 温控/功耗优化后放开至 `950 MHz`）。
 
 ## 7. 控制中心音量条无法拖动（音频路由缺失，待 Step 4 解决）
 

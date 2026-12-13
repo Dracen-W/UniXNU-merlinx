@@ -21,7 +21,7 @@
 | **Step 2** | 全面屏底部手势（返回桌面 / 多任务） | **已真机验证**（`b7cd252`） | 修正 `MerlinxHidInput` 触点标志与 `FromEdgeTip`（`0x800`）注入，补齐 digitizer 几何属性。 |
 | **Step 3b** | 3 GiB 内存扩展 | **已真机验证**（`uefi-merlinx@4d3a665` + `4d932e5`） | 放宽 UEFI/DarwinBoot 内存映射窗口，将 XNU 可用内存提升至 3 GiB。 |
 | **Step 3c** | AMP 大小核、Mali IRQ、零撕裂 VSync 与 0-Respring | **已真机验证**（`a237899` / `Mali-G52@a8efb46` / `MaliMetal@763ffaa`） | `__ARM_AMP__=1` + `armcpu-self-ipi=1`；OVL0 双缓冲 + GPU fence 同步；Mali `intpol` `INTID 308`；`MaliMetal` `purgeHold` + `shadow_splice` 修复。 |
-| **Step 4a** | 动画流畅度与启动提速 | **下一步** | 修复 GPU DVFS 触摸提频停在 `586 MHz`（`tr=7`）未拉升至 `850 MHz` 的问题；触摸改为中断推送（`fts_board_irq_wait`）；启用 `cs-lazy=1` 缩短开机与应用冷启动耗时。 |
+| **Step 4a** | 动画流畅度与启动提速 | **进行中** | 已合入 `400–850 MHz` GPU 无级 DDS 调频（`UniXNU-MT6768-common@713890e`，`850 MHz` 临时上限，待 Phase 2 温控后放开至 `950 MHz`）；剩余项：触摸改为中断推送（`fts_board_irq_wait`）、启用 `cs-lazy=1` 缩短开机与应用冷启动耗时。 |
 | **Step 4b** | USB 双向通道与背光控制 | 后续排期 | 补齐 USB CDC-ECM / `usbmuxd` 双向通信；接入面板背光控制。 |
 | **Step 4c** | 音频路由、音量 HUD 与扬声器外放 | **已真机验证** | MT6768 AFE DL1 + I2S3（`0x0A09`）+ 通用 CoreAudio HAL 迁入 `UniXNU-MT6768-common`，`MerlinxAudio` 驱动 CS35L41 B2 SmartPA 真机发声，音量 HUD 与控制中心滑块完全正常。 |
 | **Step 4d** | Phase 2 温控/休眠与无线/电池 | 远期排期 | MT6768 8 路热敏温控（`0x1100b000`）与休眠功耗管理；PMIC 电池电量上报；MT6768 Connsys Wi-Fi / 蓝牙适配。 |

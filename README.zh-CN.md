@@ -21,7 +21,7 @@
 | 显示（`NativeLegacyDisplay` + OVL0） | 已真机验证（`a237899`） | MT6768 OVL0 硬件双缓冲（`buf0=0x7d784000`、`buf1=0x7e140000`，Write-then-Wait `FME_CPL`）+ `gpuWrote()` GPU fence 同步（`sync=600 tmo=0`、`gpu_waits=436/600`）。**零画面撕裂**，锁屏、桌面、图标缩放动画与多任务切换正常渲染。 |
 | GPU（`Mali-G52` + `MaliMetal`） | 已真机验证（`a8efb46` / `763ffaa`） | `GPU_ID 0x74021000`，MT6768 `intpol` `INTID 308` 中断唤醒（`5c802ca`）、显示层全局 fence 同步（`cd31fe9`/`a8efb46`），以及 `purgeHold` + `IOSurface` usecount + `shadow_splice` 修复（`d722306`/`f02d274`/`763ffaa`），实现 **0 Respring**。 |
 | 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 已真机验证（`b7cd252`） | SPI0 固件加载（`stage 3/3 err 0`、`id8719 ver10`）、实时多点触控（`FTS-HID`）以及 iPhone X 底部 Home Indicator / 多任务边缘手势（`Touch Valid` + `FromEdgeTip` `0x800` hook）。中断推送留待 Step 4。 |
-| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 已真机验证（Phase 1） | CPU/GPU/CCI DVFS 与 MT6358 PMIC 压差追踪、开机全速保持（`DISP FRAME 1 + 15s`）与触摸提频已跑通。**Step 4 重点**：修复 GPU 触摸提频停在 `586 MHz` 未拉升至 `850 MHz` 的问题；温控与休眠留待 Phase 2。 |
+| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 已真机验证（Phase 1） | CPU/GPU/CCI DVFS 与 MT6358 PMIC 压差追踪、开机全速保持（`DISP FRAME 1 + 15s`）及 **400–850 MHz GPU 无级 DDS 调频**（`UniXNU-MT6768-common@713890e`）已跑通；`850 MHz` 为临时上限，待 Phase 2 温控/能效优化后放开至 `950 MHz`。 |
 | USB 双向通道与背光 | 计划中（Step 4） | Mode A MUSB EP0 日志/命令通道可用（`merlinx_usb_log.py`）；CDC-ECM / `usbmuxd` 双向通道与屏幕背光控制排入 Step 4。 |
 | 音频与音量 HUD（`UniXNU-MT6768-common/audio/` + `MerlinxAudio`） | 已真机验证（Step 4c） | 端到端扬声器发声真机通过：MT6768 AFE DL1 + I2S3（`0x0A09`，48 kHz 16-bit）+ Cirrus Logic CS35L41 B2 SmartPA（SPI3）与 CoreAudio `AudioServerPlugIn` 全链路贯通，音量 HUD、实体音量键与控制中心滑块均正常；3.5 mm 耳机与麦克风留待后续。 |
 | Wi-Fi / 蓝牙 / 电池 / 基带 | 计划中 | 尚未进入开发阶段；`docs/` 下对应的上游通用参考文档已刻意保留供后续参考。 |
