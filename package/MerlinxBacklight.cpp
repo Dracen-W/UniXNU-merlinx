@@ -19,6 +19,7 @@
 
 extern "C" {
 void merlinx_usb_log_line(const char *fmt, ...) __attribute__((weak));
+void proc_selfname(char *buf, int size);
 }
 
 namespace {
@@ -71,7 +72,14 @@ struct I2cHwCtx {
 static I2cHwCtx gHw = {};
 static uint64_t gPendingRequest = 0ULL;
 static const OSMetaClass *gAppleBacklightClass = nullptr;
-static uint32_t gMissLogCount = 0U;
+static uint32_t gBbLogCount = 0U;
+
+static inline bool isBackboardd(void)
+{
+    char comm[32] = {};
+    proc_selfname(comm, static_cast<int>(sizeof(comm)));
+    return strcmp(comm, "backboardd") == 0 || strcmp(comm, "corebrightnessd") == 0;
+}
 
 static bool mapMmio(uint64_t pa, uint64_t size, MmioRegion *out)
 {
@@ -189,6 +197,7 @@ public:
     IOReturn setProperties(OSObject *properties) override;
     OSObject *copyProperty(const OSSymbol *aKey) const override;
     OSObject *copyProperty(const char *aKey) const override;
+    bool serializeProperties(OSSerialize *s) const override;
 
 private:
     IOWorkLoop *loop_ = nullptr;
@@ -224,10 +233,11 @@ OSDefineMetaClassAndStructors(MerlinxBacklight, IOService)
 OSObject *MerlinxBacklight::copyProperty(const OSSymbol *aKey) const
 {
     OSObject *res = IOService::copyProperty(aKey);
-    if (!res && aKey && aKey->getCStringNoCopy()) {
-        const uint32_t n = __atomic_fetch_add(&gMissLogCount, 1U, __ATOMIC_RELAXED);
-        if (n < 32U && merlinx_usb_log_line) {
-            merlinx_usb_log_line("[BL] miss-prop: %s\n", aKey->getCStringNoCopy());
+    if (aKey && aKey->getCStringNoCopy() && isBackboardd()) {
+        const uint32_t n = __atomic_fetch_add(&gBbLogCount, 1U, __ATOMIC_RELAXED);
+        if (n < 96U && merlinx_usb_log_line) {
+            const char *cls = res ? res->getMetaClass()->getClassName() : "NULL";
+            merlinx_usb_log_line("[BL-BB] prop: %s -> %s\n", aKey->getCStringNoCopy(), cls);
         }
     }
     return res;
@@ -236,13 +246,25 @@ OSObject *MerlinxBacklight::copyProperty(const OSSymbol *aKey) const
 OSObject *MerlinxBacklight::copyProperty(const char *aKey) const
 {
     OSObject *res = IOService::copyProperty(aKey);
-    if (!res && aKey) {
-        const uint32_t n = __atomic_fetch_add(&gMissLogCount, 1U, __ATOMIC_RELAXED);
-        if (n < 32U && merlinx_usb_log_line) {
-            merlinx_usb_log_line("[BL] miss-prop: %s\n", aKey);
+    if (aKey && isBackboardd()) {
+        const uint32_t n = __atomic_fetch_add(&gBbLogCount, 1U, __ATOMIC_RELAXED);
+        if (n < 96U && merlinx_usb_log_line) {
+            const char *cls = res ? res->getMetaClass()->getClassName() : "NULL";
+            merlinx_usb_log_line("[BL-BB] cprop: %s -> %s\n", aKey, cls);
         }
     }
     return res;
+}
+
+bool MerlinxBacklight::serializeProperties(OSSerialize *s) const
+{
+    if (isBackboardd()) {
+        const uint32_t n = __atomic_fetch_add(&gBbLogCount, 1U, __ATOMIC_RELAXED);
+        if (n < 96U && merlinx_usb_log_line) {
+            merlinx_usb_log_line("[BL-BB] serializeProperties\n");
+        }
+    }
+    return IOService::serializeProperties(s);
 }
 
 bool MerlinxBacklight::impersonateAppleARMBacklight()
@@ -272,28 +294,31 @@ void MerlinxBacklight::publishParameters(uint32_t value)
     const uint32_t curNits16 = static_cast<uint32_t>(
         (static_cast<uint64_t>(value) * (static_cast<uint64_t>(kMaxNits) << 16)) / kMaxLevel);
 
-    OSDictionary *parameters = OSDictionary::withCapacity(6);
+    OSDictionary *parameters = OSDictionary::withCapacity(7);
     OSDictionary *brt = makeRangeDict(0U, kMaxLevel, value);
     OSDictionary *lin = makeRangeDict(0U, kMaxLevel, value);
     OSDictionary *usable = makeRangeDict(0U, kMaxLevel, value);
     OSDictionary *nits = makeRangeDict(kMinNits << 16, kMaxNits << 16, curNits16);
     OSDictionary *milli = makeRangeDict(kMinNits * 1000U, kMaxNits * 1000U, curMilli);
+    OSDictionary *fade = makeRangeDict(0U, kMaxLevel, 0U);
     OSDictionary *commit = OSDictionary::withCapacity(1);
     OSNumber *zero = OSNumber::withNumber(0ULL, 32);
 
-    if (parameters && brt && lin && usable && nits && milli && commit && zero) {
+    if (parameters && brt && lin && usable && nits && milli && fade && commit && zero) {
         commit->setObject("reg", zero);
         parameters->setObject("brightness", brt);
         parameters->setObject("linear-brightness", lin);
         parameters->setObject("usable-linear-brightness", usable);
         parameters->setObject("brightness-nits", nits);
         parameters->setObject("BrightnessMilliNits", milli);
+        parameters->setObject("brightness-fade", fade);
         parameters->setObject("commit", commit);
         setProperty("IODisplayParameters", parameters);
     }
 
     OSSafeReleaseNULL(zero);
     OSSafeReleaseNULL(commit);
+    OSSafeReleaseNULL(fade);
     OSSafeReleaseNULL(milli);
     OSSafeReleaseNULL(nits);
     OSSafeReleaseNULL(usable);
