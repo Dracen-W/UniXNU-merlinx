@@ -681,7 +681,7 @@ extern "C" void merlinx_backlight_start(void)
 
     /* Probe KTD3137 (0x37) and KTD3136 / LM3697 (0x36). */
     const int rc37 = mt6768_i2c_reg_read8(&gHw.bus, kAddrKtd3137, kKtd3137RegDevId, &id37);
-    const int rc36 = mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kKtd3137RegDevId, &id36);
+    const int rc36 = mt6768_i2c_reg_read8(&gHw.bus, kAddrLm3697, kLm3697RegRev, &id36);
     blLog("probe 0x37/0x36",
           (static_cast<uint32_t>(rc37 & 0xFF) << 8) | id37,
           (static_cast<uint32_t>(rc36 & 0xFF) << 8) | id36, 0U);
