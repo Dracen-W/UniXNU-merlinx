@@ -1983,6 +1983,7 @@ volatile uint32_t native_legacy_frame_kind[NATIVE_LEGACY_FRAMES];
 volatile uint32_t native_legacy_frame_time[NATIVE_LEGACY_FRAMES];
 volatile uint64_t native_legacy_frame_stats[NATIVE_LEGACY_FRAMES][5];
 static uint64_t frameEpoch;
+static bool gDvfsDisplayNotified;
 void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uint64_t miny,uint64_t maxx,uint64_t maxy) {
     uint32_t n=native_legacy_frame_count;
     uint64_t now,frequency;
@@ -1996,7 +1997,8 @@ void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uin
     }
     native_legacy_frame_count=n+1;
     dline(31,"DISP FRAME %u K%u",n+1,kind);
-    if (n == 0 && merlinx_dvfs_notify_display_ready) {
+    if (!gDvfsDisplayNotified && merlinx_dvfs_notify_display_ready) {
+        gDvfsDisplayNotified = true;
         merlinx_dvfs_notify_display_ready();
     }
     if(n<NATIVE_LEGACY_FRAMES)
@@ -2102,6 +2104,16 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
 __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,const void *request,uint64_t bytes) {
     native_legacy_transfer_calls=native_legacy_transfer_calls+1;
     if(status==kIOReturnSuccess)native_legacy_swap_stage(2);
+    if(status==kIOReturnSuccess && bytes>0) {
+        if(native_legacy_frame_count==0) {
+            native_legacy_frame_count=1;
+            dline(31,"DISP FRAME 1 K9");
+        }
+        if(!gDvfsDisplayNotified && merlinx_dvfs_notify_display_ready) {
+            gDvfsDisplayNotified=true;
+            merlinx_dvfs_notify_display_ready();
+        }
+    }
     native_legacy_transfer_status=status;native_legacy_transfer_request=(uintptr_t)request;native_legacy_transfer_bytes=bytes;
     if(native_legacy_transfer_calls<=6 || status!=kIOReturnSuccess)dline(30,"DISP COPY %x %llu",(unsigned)status,(unsigned long long)bytes);
     if(status!=kIOReturnSuccess) {

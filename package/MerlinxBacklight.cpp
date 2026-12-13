@@ -23,11 +23,8 @@ void merlinx_usb_log_line(const char *fmt, ...) __attribute__((weak));
 
 namespace {
 
-/* Panel luminance & 11-bit hardware brightness range (6.53" IPS LCD). */
+/* 11-bit hardware brightness range (6.53" IPS LCD). */
 constexpr uint32_t kMaxLevel     = 2047U;
-constexpr uint32_t kMinNits      = 2U;
-constexpr uint32_t kMidNits      = 120U;
-constexpr uint32_t kMaxNits      = 450U;
 constexpr uint32_t kFadeStepMs   = 16U;
 constexpr uint32_t kMaxFadeMs    = 5000U;
 
@@ -155,38 +152,6 @@ static inline void blLog(const char *msg, uint32_t a, uint32_t b, uint32_t c)
     }
 }
 
-static uint32_t levelForNits(int32_t fixed16)
-{
-    if (fixed16 <= 0) {
-        return 0U;
-    }
-    const uint64_t scale = static_cast<uint64_t>(kMaxNits) << 16;
-    const uint64_t scaled = (static_cast<uint64_t>(fixed16) * kMaxLevel + scale / 2U) / scale;
-    if (scaled < 1U) {
-        return 1U;
-    }
-    return scaled > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(scaled);
-}
-
-static OSDictionary *makeRangeDict(uint32_t minVal, uint32_t maxVal, uint32_t curVal)
-{
-    OSDictionary *d = OSDictionary::withCapacity(3);
-    OSNumber *nMin = OSNumber::withNumber(minVal, 32);
-    OSNumber *nMax = OSNumber::withNumber(maxVal, 32);
-    OSNumber *nCur = OSNumber::withNumber(curVal, 32);
-    if (d && nMin && nMax && nCur) {
-        d->setObject("min", nMin);
-        d->setObject("max", nMax);
-        d->setObject("value", nCur);
-    } else {
-        OSSafeReleaseNULL(d);
-    }
-    OSSafeReleaseNULL(nMin);
-    OSSafeReleaseNULL(nMax);
-    OSSafeReleaseNULL(nCur);
-    return d;
-}
-
 } // namespace
 
 class MerlinxBacklight : public IOService {
@@ -219,7 +184,6 @@ private:
 
     bool impersonateAppleARMBacklight();
     void publishParameters(uint32_t value);
-    void publishCalibration();
     void writeHardwareLevel(uint32_t value);
     void beginFade(uint32_t goal, uint32_t milliseconds);
 
@@ -251,115 +215,25 @@ bool MerlinxBacklight::impersonateAppleARMBacklight()
 
 void MerlinxBacklight::publishParameters(uint32_t value)
 {
-    const uint32_t curMilli = static_cast<uint32_t>(
-        static_cast<uint64_t>(value) * kMaxNits * 1000ULL / kMaxLevel);
-    const uint32_t curNits16 = static_cast<uint32_t>(
-        (static_cast<uint64_t>(value) * (static_cast<uint64_t>(kMaxNits) << 16)) / kMaxLevel);
+    OSDictionary *brightness = OSDictionary::withCapacity(3);
+    OSDictionary *parameters = OSDictionary::withCapacity(1);
+    OSNumber *nMin = OSNumber::withNumber(0ULL, 32);
+    OSNumber *nMax = OSNumber::withNumber(kMaxLevel, 32);
+    OSNumber *nCur = OSNumber::withNumber(value, 32);
 
-    OSDictionary *parameters = OSDictionary::withCapacity(7);
-    OSDictionary *brt = makeRangeDict(0U, kMaxLevel, value);
-    OSDictionary *lin = makeRangeDict(0U, kMaxLevel, value);
-    OSDictionary *usable = makeRangeDict(0U, kMaxLevel, value);
-    OSDictionary *nits = makeRangeDict(kMinNits << 16, kMaxNits << 16, curNits16);
-    OSDictionary *milli = makeRangeDict(kMinNits * 1000U, kMaxNits * 1000U, curMilli);
-    OSDictionary *fade = makeRangeDict(0U, kMaxLevel, 0U);
-    OSDictionary *commit = OSDictionary::withCapacity(1);
-    OSNumber *zero = OSNumber::withNumber(0ULL, 32);
-
-    if (parameters && brt && lin && usable && nits && milli && fade && commit && zero) {
-        commit->setObject("reg", zero);
-        parameters->setObject("brightness", brt);
-        parameters->setObject("linear-brightness", lin);
-        parameters->setObject("usable-linear-brightness", usable);
-        parameters->setObject("brightness-nits", nits);
-        parameters->setObject("BrightnessMilliNits", milli);
-        parameters->setObject("brightness-fade", fade);
-        parameters->setObject("commit", commit);
+    if (brightness && parameters && nMin && nMax && nCur) {
+        brightness->setObject("min", nMin);
+        brightness->setObject("max", nMax);
+        brightness->setObject("value", nCur);
+        parameters->setObject("brightness", brightness);
         setProperty("IODisplayParameters", parameters);
     }
 
-    OSSafeReleaseNULL(zero);
-    OSSafeReleaseNULL(commit);
-    OSSafeReleaseNULL(fade);
-    OSSafeReleaseNULL(milli);
-    OSSafeReleaseNULL(nits);
-    OSSafeReleaseNULL(usable);
-    OSSafeReleaseNULL(lin);
-    OSSafeReleaseNULL(brt);
+    OSSafeReleaseNULL(nMin);
+    OSSafeReleaseNULL(nMax);
+    OSSafeReleaseNULL(nCur);
+    OSSafeReleaseNULL(brightness);
     OSSafeReleaseNULL(parameters);
-}
-
-void MerlinxBacklight::publishCalibration()
-{
-    /* Standard 101-point (0%..100%, 404-byte) signed 16.16 nits marketing table. */
-    int32_t table[101];
-    for (uint32_t i = 0U; i <= 100U; ++i) {
-        const uint64_t nitsFixed =
-            (static_cast<uint64_t>(kMinNits) << 16) +
-            ((static_cast<uint64_t>(kMaxNits - kMinNits) << 16) * i * i) / 10000ULL;
-        table[i] = static_cast<int32_t>(nitsFixed);
-    }
-    if (OSData *marketing = OSData::withBytes(table, sizeof(table))) {
-        setProperty("backlight-marketing-table", marketing);
-        marketing->release();
-    }
-    if (OSData *lmax = OSData::withBytes(&table[100], sizeof(table[100]))) {
-        setProperty("LmaxProduct", lmax);
-        lmax->release();
-    }
-    const struct {
-        const char *key;
-        uint32_t val;
-    } scalars[] = {
-        {"LminProduct",   kMinNits},
-        {"LmidProduct",   kMidNits},
-        {"min-nit-value", kMinNits},
-        {"max-nit-value", kMaxNits},
-        {"DBVMin",        1U},
-        {"DBVMax",        kMaxLevel},
-        {"panel-gamma",   0x0898U},
-    };
-    for (unsigned i = 0; i < sizeof(scalars) / sizeof(scalars[0]); ++i) {
-        if (OSNumber *num = OSNumber::withNumber(scalars[i].val, 32)) {
-            setProperty(scalars[i].key, num);
-            num->release();
-        }
-    }
-
-    OSDictionary *cal = OSDictionary::withCapacity(16);
-    if (!cal) {
-        return;
-    }
-    const struct {
-        const char *key;
-        uint64_t val;
-        unsigned bits;
-    } fields[] = {
-        {"lMinProduct",                kMinNits << 16, 32U},
-        {"lMidProduct",                kMidNits << 16, 32U},
-        {"lMaxProduct",                kMaxNits << 16, 32U},
-        {"lMinPanel",                  kMinNits << 16, 32U},
-        {"lMidPanel",                  kMidNits << 16, 32U},
-        {"lMaxPanel",                  kMaxNits << 16, 32U},
-        {"iMinProduct",                100ULL,         32U},
-        {"iMidProduct",                3750ULL,        32U},
-        {"iMaxProduct",                15000ULL,       32U},
-        {"iMinPanel",                  100ULL,         32U},
-        {"iMidPanel",                  3750ULL,        32U},
-        {"iMaxPanel",                  15000ULL,       32U},
-        {"current-for-max-backlight",  15000ULL,       32U},
-        {"current-for-mid-backlight",  3750ULL,        32U},
-        {"hardware-max-current-limit", 15000ULL,       32U},
-        {"milliAmps2NitsScaleFactor",  (static_cast<uint64_t>(kMaxNits) << 16) / 15ULL, 64U},
-    };
-    for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
-        if (OSNumber *num = OSNumber::withNumber(fields[i].val, fields[i].bits)) {
-            cal->setObject(fields[i].key, num);
-            num->release();
-        }
-    }
-    setProperty("backlight-calibration-parameters", cal);
-    cal->release();
 }
 
 void MerlinxBacklight::writeHardwareLevel(uint32_t value)
@@ -476,7 +350,6 @@ void MerlinxBacklight::requestFired(OSObject *owner, IOTimerEventSource *)
         blLog("first CoreBrightness set", goal, ms, self->level_);
     }
     self->beginFade(goal, ms);
-    self->publishParameters(goal);
 }
 
 bool MerlinxBacklight::startBacklight(BacklightChip chip, uint8_t chipAddr, uint32_t initialLevel,
@@ -506,16 +379,10 @@ bool MerlinxBacklight::startBacklight(BacklightChip chip, uint8_t chipAddr, uint
     PE_parse_boot_argn("backlight-control", &control, sizeof(control));
     const bool impersonated = (control == 1U) && impersonateAppleARMBacklight();
     if (impersonated) {
-        setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd");
+        setProperty("NativeSandboxGrantProcess", "backboardd");
         setProperty("backlight-control", true);
-        const uint8_t force = 1U;
-        if (OSData *data = OSData::withBytes(&force, sizeof(force))) {
-            setProperty("force-brightness-control", data);
-            data->release();
-        }
     }
 
-    publishCalibration();
     publishParameters(level_);
     registerService();
     const char *chipLabel = (chip_ == BacklightChip::Ktd313x)
@@ -530,18 +397,6 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
     if (!dict) {
         return kIOReturnBadArgument;
-    }
-
-    uint32_t goal = level_;
-    uint64_t milliseconds = 0ULL;
-    bool haveGoal = false;
-
-    OSNumber *fadePeriod = OSDynamicCast(OSNumber, dict->getObject("FadePeriod"));
-    if (fadePeriod) {
-        milliseconds = (static_cast<uint64_t>(fadePeriod->unsigned32BitValue()) * 1000ULL) >> 16;
-        if (milliseconds > kMaxFadeMs) {
-            milliseconds = kMaxFadeMs;
-        }
     }
 
     const uint32_t setIdx = __atomic_fetch_add(&gSetLogCount, 1U, __ATOMIC_RELAXED);
@@ -566,11 +421,7 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
                     const char *ks = k->getCStringNoCopy() ? k->getCStringNoCopy() : "?";
                     if (strcmp(ks, "FadePeriod") == 0 ||
                         strcmp(ks, "brightness") == 0 ||
-                        strcmp(ks, "backlight-level") == 0 ||
-                        strcmp(ks, "linear-brightness") == 0 ||
-                        strcmp(ks, "brightness-nits") == 0 ||
-                        strcmp(ks, "BrightnessMilliNits") == 0 ||
-                        strcmp(ks, "IOMFBBrightnessLevel") == 0) {
+                        strcmp(ks, "backlight-level") == 0) {
                         continue;
                     }
                     if (__atomic_fetch_add(&gExtraSetLogCount, 1U, __ATOMIC_RELAXED) >= 16U) {
@@ -589,58 +440,35 @@ IOReturn MerlinxBacklight::setProperties(OSObject *properties)
         }
     }
 
-    if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
-        goal = levelForNits(static_cast<int32_t>(nits->unsigned32BitValue()));
-        haveGoal = true;
-    } else if (OSNumber *milli = OSDynamicCast(OSNumber, dict->getObject("BrightnessMilliNits"))) {
-        const uint64_t scaled = (static_cast<uint64_t>(milli->unsigned32BitValue()) * kMaxLevel) /
-                                (static_cast<uint64_t>(kMaxNits) * 1000ULL);
-        goal = scaled > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(scaled);
-        haveGoal = true;
-    } else if (OSNumber *iomfb = OSDynamicCast(OSNumber, dict->getObject("IOMFBBrightnessLevel"))) {
-        goal = levelForNits(static_cast<int32_t>(iomfb->unsigned32BitValue()));
-        haveGoal = true;
-    } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
-        const int32_t req = static_cast<int32_t>(brt->unsigned32BitValue());
-        goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
-        haveGoal = true;
-    } else if (OSNumber *lin = OSDynamicCast(OSNumber, dict->getObject("linear-brightness"))) {
-        const int32_t req = static_cast<int32_t>(lin->unsigned32BitValue());
-        goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
-        haveGoal = true;
-    } else if (OSNumber *lvl = OSDynamicCast(OSNumber, dict->getObject("backlight-level"))) {
-        const int32_t req = static_cast<int32_t>(lvl->unsigned32BitValue());
-        goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
-        haveGoal = true;
-    } else if (OSDictionary *nested = OSDynamicCast(OSDictionary, dict->getObject("DisplayBrightness"))) {
-        if (OSNumber *n = OSDynamicCast(OSNumber, nested->getObject("Nits"))) {
-            goal = levelForNits(static_cast<int32_t>(n->unsigned32BitValue()));
-            haveGoal = true;
-        } else if (OSNumber *np = OSDynamicCast(OSNumber, nested->getObject("NitsPhysical"))) {
-            goal = levelForNits(static_cast<int32_t>(np->unsigned32BitValue()));
-            haveGoal = true;
-        } else if (OSNumber *b = OSDynamicCast(OSNumber, nested->getObject("Brightness"))) {
-            const int32_t req = static_cast<int32_t>(b->unsigned32BitValue());
-            goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
-            haveGoal = true;
-        }
+    OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"));
+    if (!brt) {
+        brt = OSDynamicCast(OSNumber, dict->getObject("backlight-level"));
+    }
+    if (!brt) {
+        return kIOReturnSuccess;
     }
 
-    if (!haveGoal) {
-        return kIOReturnSuccess;
+    const int32_t req = static_cast<int32_t>(brt->unsigned32BitValue());
+    const uint32_t goal = req < 0 ? 0U : (static_cast<uint32_t>(req) > kMaxLevel ? kMaxLevel : static_cast<uint32_t>(req));
+
+    OSNumber *fadePeriod = OSDynamicCast(OSNumber, dict->getObject("FadePeriod"));
+    uint64_t milliseconds = fadePeriod ? ((static_cast<uint64_t>(fadePeriod->unsigned32BitValue()) * 1000ULL) >> 16) : 0ULL;
+    if (milliseconds > kMaxFadeMs) {
+        milliseconds = kMaxFadeMs;
     }
 
     const uint64_t packed = (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) | milliseconds;
     __atomic_store_n(&gPendingRequest, packed, __ATOMIC_RELEASE);
     requestTimer_->setTimeoutUS(1U);
+    publishParameters(goal);
     return kIOReturnSuccess;
 }
 
-static MerlinxBacklight *gBacklightService = nullptr;
+static bool gBacklightStarted = false;
 
 extern "C" void merlinx_backlight_start(void)
 {
-    if (gBacklightService) {
+    if (gBacklightStarted) {
         return;
     }
 
@@ -740,5 +568,6 @@ extern "C" void merlinx_backlight_start(void)
         blLog("service start failed", 0U, 0U, 0U);
         return;
     }
-    gBacklightService = service;
+    service->release();
+    gBacklightStarted = true;
 }
