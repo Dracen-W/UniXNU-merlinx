@@ -27,6 +27,7 @@
 #include "MerlinxButtons.h"
 #include "MerlinxAudio.h"
 #include "MerlinxBacklight.h"
+#include "MerlinxBattery.h"
 
 extern "C" {
 #include "FtsBoard.h"
@@ -442,6 +443,14 @@ extern "C" bool merlinx_pmic_read(uint32_t reg, uint32_t *outVal)
         gPwrapBase = mapMmioWindow(kMtkPwrapPa, 0x1000ULL, &gPwrapMem, &gPwrapMap);
     }
     return merlinxPmicRead(reg, outVal);
+}
+
+extern "C" bool merlinx_pmic_write(uint32_t reg, uint32_t val)
+{
+    if (!gPwrapBase) {
+        gPwrapBase = mapMmioWindow(kMtkPwrapPa, 0x1000ULL, &gPwrapMem, &gPwrapMap);
+    }
+    return merlinxPmicWrite(reg, val);
 }
 
 static uint32_t merlinxPllMhz(uint32_t con1)
@@ -1755,6 +1764,7 @@ static void merlinxStartHidAndTouchThread(void *, wait_result_t)
             merlinx_buttons_start();
             merlinx_audio_start();
             merlinx_backlight_start();
+            merlinx_battery_start();
         } else if (hid) {
             hid->release();
         }

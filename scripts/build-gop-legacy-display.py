@@ -414,6 +414,7 @@ compile_cxx_with_xnu_record(ROOT / 'package/MerlinxHidInput.cpp', hid_obj)
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxButtons.cpp', OUT / 'MerlinxButtons.o')
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxAudio.cpp', OUT / 'MerlinxAudio.o', extra_flags=['-I', str(SOC_INC)])
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxBacklight.cpp', OUT / 'MerlinxBacklight.o', extra_flags=['-I', str(SOC_INC)])
+compile_cxx_with_xnu_record(ROOT / 'package/MerlinxBattery.cpp', OUT / 'MerlinxBattery.o', extra_flags=['-I', str(SOC_INC)])
 compile_cxx_with_xnu_record(ROOT / 'package/MerlinxLegacyDisplay.cpp', OUT / 'MerlinxLegacyDisplay.o', extra_flags=cflags_for('DISPLAY', DW_CFG))
 compile_cxx_with_xnu_record(FTS_DIR / 'FtsProbe.cpp', OUT / 'FtsProbe.o', extra_flags=cflags_for('FOCALTECH', DW_CFG))
 
@@ -514,6 +515,7 @@ run([
     OUT / 'MerlinxAudio.o',
     OUT / 'mt6768_afe.o',
     OUT / 'MerlinxBacklight.o',
+    OUT / 'MerlinxBattery.o',
     OUT / 'mt6768_i2c.o',
     OUT / 'MerlinxLegacyDisplay.o',
     OUT / 'FtsProbe.o',
@@ -538,6 +540,8 @@ sources = [
     ROOT / 'package/MerlinxAudio.cpp',
     ROOT / 'package/MerlinxBacklight.h',
     ROOT / 'package/MerlinxBacklight.cpp',
+    ROOT / 'package/MerlinxBattery.h',
+    ROOT / 'package/MerlinxBattery.cpp',
     ROOT / 'package/MerlinxHidInput.cpp',
     ROOT / 'package/MerlinxLegacyDisplay.cpp',
     ROOT / 'scripts/data/merlinx-legacy-display-abi.json',

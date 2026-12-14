@@ -8,7 +8,9 @@
  */
 #include "dw_power/dw_dvfs_abi.h"
 #include "dw_power/dw_pmic_mt6358.h"
+#include "dw_power/mt6768_thermal.h"
 
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -86,6 +88,26 @@ static IOLock    *gDvfsLock = nullptr;
 static bool       gStarted = false;
 static bool       gDisplayReady = false;
 static uint64_t   gDisplayReadyNs = 0;
+static mt6768_thermal_state_t gThermalState;
+static bool       gThermalActive      = false;
+static bool       gThermalLoggedFirst = false;
+static int32_t    gLastThermMaxMc     = 0;
+static uint8_t    gLastThermHotIdx    = 0U;
+static uint8_t    gLastThermLevel     = 0U;
+
+static uintptr_t mapThermalMmio(uint64_t pa, uint64_t len)
+{
+    IODeviceMemory *mem = IODeviceMemory::withRange(pa, len);
+    if (!mem) {
+        return 0U;
+    }
+    IOMemoryMap *map = mem->map();
+    if (!map) {
+        mem->release();
+        return 0U;
+    }
+    return static_cast<uintptr_t>(map->getVirtualAddress());
+}
 
 static uint64_t xnuNowNs(void *)
 {
@@ -270,10 +292,57 @@ static void collectClusterSample(int first_cpu, int last_cpu, uint64_t now_ns, u
     }
 }
 
+static void pollThermalOnce(void)
+{
+    if (!gThermalActive) {
+        return;
+    }
+    mt6768_thermal_sample_t samp;
+    if (!mt6768_thermal_read_all(&gThermalState, &samp)) {
+        return;
+    }
+    gLastThermMaxMc  = samp.max_mc;
+    gLastThermHotIdx = samp.hottest_sensor;
+
+    if (!gThermalLoggedFirst) {
+        gThermalLoggedFirst = true;
+        if (merlinx_usb_log_line) {
+            merlinx_usb_log_line(
+                "[THERM] TS1..8(C): %d,%d,%d,%d,%d,%d,%d,%d mask=0x%02x max=%d.%dC(TS%u)\n",
+                samp.temp_mc[0] / 1000, samp.temp_mc[1] / 1000,
+                samp.temp_mc[2] / 1000, samp.temp_mc[3] / 1000,
+                samp.temp_mc[4] / 1000, samp.temp_mc[5] / 1000,
+                samp.temp_mc[6] / 1000, samp.temp_mc[7] / 1000,
+                samp.valid_mask,
+                samp.max_mc / 1000, (samp.max_mc < 0 ? -samp.max_mc : samp.max_mc) % 1000 / 100,
+                static_cast<unsigned>(samp.hottest_sensor + 1U));
+        }
+    }
+
+    mt6768_thermal_caps_t caps;
+    if (mt6768_thermal_eval_caps(&gThermalState, samp.max_mc, &caps)) {
+        gLastThermLevel = caps.level;
+        for (uint32_t d = 0U; d < DW_DOMAIN_COUNT; ++d) {
+            dw_dvfs_set_thermal_cap(static_cast<dw_power_domain_t>(d), caps.cap_khz[d]);
+        }
+        if (merlinx_usb_log_line) {
+            merlinx_usb_log_line(
+                "[THERM] throttle L%u max=%d.%dC(TS%u) caps=(A55=%u A75=%u GPU=%u MHz)\n",
+                static_cast<unsigned>(caps.level),
+                samp.max_mc / 1000, (samp.max_mc < 0 ? -samp.max_mc : samp.max_mc) % 1000 / 100,
+                static_cast<unsigned>(samp.hottest_sensor + 1U),
+                caps.cap_khz[DW_DOMAIN_CPU_LITTLE] / 1000U,
+                caps.cap_khz[DW_DOMAIN_CPU_BIG] / 1000U,
+                caps.cap_khz[DW_DOMAIN_GPU] / 1000U);
+        }
+    }
+}
+
 static void merlinxDvfsWorker(void *, wait_result_t)
 {
     uint64_t prev_ns = xnuNowNs(nullptr);
     uint32_t log_ticks = 0;
+    uint32_t therm_ticks = 0;
 
     for (;;) {
         IOSleep(kDvfsPollIntervalMs);
@@ -289,6 +358,11 @@ static void merlinxDvfsWorker(void *, wait_result_t)
             }
         }
 
+        if (++therm_ticks >= 25U) { /* ~1s die thermal poll */
+            therm_ticks = 0U;
+            pollThermalOnce();
+        }
+
         dw_cpu_window_sample_t lit_s, big_s;
         collectClusterSample(0, kLittleCpuCount - 1, now_ns, win_ns, &lit_s);
         collectClusterSample(kLittleCpuCount, kMaxCpus - 1, now_ns, win_ns, &big_s);
@@ -299,8 +373,10 @@ static void merlinxDvfsWorker(void *, wait_result_t)
             dw_dvfs_stats_t st;
             dw_dvfs_get_stats(&st);
             if (st.active && merlinx_usb_log_line) {
+                const int32_t t_w = gLastThermMaxMc / 1000;
+                const int32_t t_f = ((gLastThermMaxMc < 0 ? -gLastThermMaxMc : gLastThermMaxMc) % 1000) / 100;
                 merlinx_usb_log_line(
-                    "[DVFS] A55=%uMHz(%umV) A75=%uMHz(%umV) CCI=%uMHz GPU=%uMHz tr=(%llu,%llu,%llu) boost=%llu\n",
+                    "[DVFS] A55=%uMHz(%umV) A75=%uMHz(%umV) CCI=%uMHz GPU=%uMHz tr=(%llu,%llu,%llu) boost=%llu T=%d.%dC(TS%u/L%u)\n",
                     st.cur_freq_khz[DW_DOMAIN_CPU_LITTLE] / 1000U,
                     st.cur_volt_uv[DW_DOMAIN_CPU_LITTLE] / 1000U,
                     st.cur_freq_khz[DW_DOMAIN_CPU_BIG] / 1000U,
@@ -310,7 +386,10 @@ static void merlinxDvfsWorker(void *, wait_result_t)
                     (unsigned long long)st.transitions[DW_DOMAIN_CPU_LITTLE],
                     (unsigned long long)st.transitions[DW_DOMAIN_CPU_BIG],
                     (unsigned long long)st.transitions[DW_DOMAIN_GPU],
-                    (unsigned long long)st.boost_events);
+                    (unsigned long long)st.boost_events,
+                    t_w, t_f,
+                    static_cast<unsigned>(gLastThermHotIdx + 1U),
+                    static_cast<unsigned>(gLastThermLevel));
             }
         }
     }
@@ -381,6 +460,39 @@ extern "C" void merlinx_dvfs_start(volatile uint8_t *apmixed_base, volatile uint
     cbs.csw          = merlinxPerfCsw;
     cbs.state_update = merlinxPerfStateUpdate;
     sched_perfcontrol_register_callbacks(&cbs, 0);
+
+    unsigned therm_enable = 1U;
+    (void)PE_parse_boot_argn("merlinx-thermal", &therm_enable, sizeof(therm_enable));
+    if (therm_enable != 0U) {
+        mt6768_thermal_ops_t tops = {
+            .mmio_read32   = xnuMmioRead32,
+            .mmio_write32  = xnuMmioWrite32,
+            .udelay        = xnuUdelay,
+            .ctx           = nullptr,
+            .thermal_base  = mapThermalMmio(MT6768_THERMAL_PA, 0x1000ULL),
+            .auxadc_base   = mapThermalMmio(MT6768_AUXADC_PA, 0x1000ULL),
+            .apmixed_base  = reinterpret_cast<uintptr_t>(apmixed_base),
+            .infracfg_base = mapThermalMmio(MT6768_INFRACFG_AO_PA, 0x1000ULL),
+            .efuse_base    = mapThermalMmio(MT6768_EFUSE_PA, 0x1000ULL),
+        };
+        if (mt6768_thermal_init(&gThermalState, &tops)) {
+            gThermalActive = true;
+            if (merlinx_usb_log_line) {
+                merlinx_usb_log_line(
+                    "[THERM] MT6768 8-sensor init ok (efuse=%d degc=%d ge=%d oe=%d slope=%d%s)\n",
+                    gThermalState.cal.efuse_valid ? 1 : 0,
+                    gThermalState.cal.degc_cali,
+                    gThermalState.cal.adc_ge,
+                    gThermalState.cal.adc_oe,
+                    gThermalState.cal.o_slope,
+                    gThermalState.cal.o_slope_sign ? "-" : "+");
+            }
+        } else if (merlinx_usb_log_line) {
+            merlinx_usb_log_line("[THERM] MT6768 thermal init failed\n");
+        }
+    } else if (merlinx_usb_log_line) {
+        merlinx_usb_log_line("[THERM] disabled via merlinx-thermal=0\n");
+    }
 
     gStarted = true;
 
