@@ -503,6 +503,9 @@ gop_obj = ROOT / 'build/native-gop-presenter/NativeGOPPresenter.o'
 gop_late = OUT / 'NativeGOPPresenter.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp', gop_obj, gop_late])
+batt_late = OUT / 'MerlinxBattery.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_MerlinxBattery.cpp', OUT / 'MerlinxBattery.o', batt_late])
 
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
@@ -515,7 +518,7 @@ run([
     OUT / 'MerlinxAudio.o',
     OUT / 'mt6768_afe.o',
     OUT / 'MerlinxBacklight.o',
-    OUT / 'MerlinxBattery.o',
+    batt_late,
     OUT / 'mt6768_i2c.o',
     OUT / 'MerlinxLegacyDisplay.o',
     OUT / 'FtsProbe.o',

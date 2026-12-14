@@ -55,6 +55,7 @@ extern volatile int fts_touch_last_x, fts_touch_last_y;
 
 extern kmod_info_t g_kernel_kmod_info;
 void merlinx_hid_static_init(void) __asm__("__GLOBAL__sub_I_MerlinxHidInput.cpp");
+void merlinx_battery_static_init(void) __asm__("__GLOBAL__sub_I_MerlinxBattery.cpp");
 IOService *native_hid_input_allocate(void);
 IOService *native_hid_touch_allocate(void);
 void merlinx_hid_inject_tap(uint16_t x, uint16_t y);
@@ -1764,7 +1765,17 @@ static void merlinxStartHidAndTouchThread(void *, wait_result_t)
             merlinx_buttons_start();
             merlinx_audio_start();
             merlinx_backlight_start();
-            merlinx_battery_start();
+            {
+                void *battHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+                if (battHandle) {
+                    merlinx_battery_static_init();
+                    IOReturn bret = OSMetaClass::postModLoad(battHandle);
+                    merlinx_usb_log_line("[BATT] postModLoad MerlinxBattery=0x%x\n", bret);
+                    if (bret == kIOReturnSuccess) {
+                        merlinx_battery_start();
+                    }
+                }
+            }
         } else if (hid) {
             hid->release();
         }

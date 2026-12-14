@@ -13,7 +13,9 @@
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
@@ -26,13 +28,17 @@ bool merlinx_pmic_write(uint32_t reg, uint32_t val);
 
 namespace {
 
-constexpr uint32_t kPollIntervalMs     = 5000U;
-constexpr uint32_t kLogEveryTicks      = 12U; /* 60s periodic log */
-constexpr uint32_t kDesignCapacityMah  = 5020U;
-constexpr uint32_t kNtcPullupMv        = 2800U;
-constexpr uint32_t kNtcPullupOhm       = 100000U;
-constexpr uint32_t kVcdtConnectMv      = 250U;
-constexpr uint32_t kVcdtDisconnectMv   = 180U;
+constexpr uint32_t kPollIntervalMs         = 5000U;
+constexpr uint32_t kLogEveryTicks          = 12U; /* 60s periodic log */
+constexpr uint32_t kDesignCapacityMah      = 5020U;
+constexpr uint32_t kNtcPullupMv            = 2800U;
+constexpr uint32_t kNtcPullupOhm           = 100000U;
+constexpr uint32_t kVcdtConnectMv          = 250U;
+constexpr uint32_t kVcdtDisconnectMv       = 180U;
+constexpr uint32_t kUsbHostAdapterFamily   = 0xe0004000U;
+constexpr uint32_t kUsbAdapterWatts        = 5U;
+constexpr uint32_t kUsbAdapterMv           = 5000U;
+constexpr uint32_t kUsbAdapterMa           = 1000U;
 
 /*
  * 101-point OCV table (uV) for merlinx 5020 mAh battery at 25 C (from mt6768-xiaomi-merlin.dts).
@@ -139,6 +145,53 @@ class MerlinxBattery : public IOPMPowerSource {
         OSSafeReleaseNULL(sym);
     }
 
+    void setStrProp(const char *key, const char *val)
+    {
+        const OSSymbol *sym = OSSymbol::withCString(key);
+        OSString *str = OSString::withCString(val);
+        if (sym && str) {
+            setPSProperty(sym, str);
+        }
+        OSSafeReleaseNULL(str);
+        OSSafeReleaseNULL(sym);
+    }
+
+    void publishAdapterDetails(bool external)
+    {
+        OSDictionary *adapter = OSDictionary::withCapacity(5);
+        if (!adapter) {
+            return;
+        }
+        OSNumber *family = OSNumber::withNumber(external ? kUsbHostAdapterFamily : 0U, 32);
+        if (family) {
+            adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, family);
+            family->release();
+        }
+        if (external) {
+            OSNumber *w  = OSNumber::withNumber(kUsbAdapterWatts, 32);
+            OSNumber *mv = OSNumber::withNumber(kUsbAdapterMv, 32);
+            OSNumber *ma = OSNumber::withNumber(kUsbAdapterMa, 32);
+            if (w) {
+                adapter->setObject(kIOPMPSAdapterDetailsWattsKey, w);
+                w->release();
+            }
+            if (mv) {
+                adapter->setObject(kIOPMPSAdapterDetailsVoltage, mv);
+                mv->release();
+            }
+            if (ma) {
+                adapter->setObject(kIOPMPSAdapterDetailsAmperageKey, ma);
+                ma->release();
+            }
+        }
+        const OSSymbol *key = OSSymbol::withCString(kIOPMPSAdapterDetailsKey);
+        if (key) {
+            setPSProperty(key, adapter);
+        }
+        OSSafeReleaseNULL(key);
+        adapter->release();
+    }
+
     void pollAndPublish(bool initialLog)
     {
         uint32_t vbatMv = 0U;
@@ -165,6 +218,7 @@ class MerlinxBattery : public IOPMPowerSource {
         const bool charging     = fExternal && (pct < 100U);
         const bool fullyCharged = fExternal && (pct >= 100U);
         const bool critical     = !fExternal && (pct <= 2U);
+        const int32_t estMa     = charging ? 500 : (fExternal ? 0 : -250);
 
         int32_t tempMc = 0;
         bool tempValid = false;
@@ -183,24 +237,44 @@ class MerlinxBattery : public IOPMPowerSource {
         setCurrentCapacity(pct);
         setMaxCapacity(100U);
         setVoltage(fSmoothMv);
-        setAmperage(0);
+        setAmperage(estMa);
+        setCycleCount(1U);
         setTimeRemaining(0xffff);
         setFlagProp("FullyCharged", fullyCharged);
-        setNumProp("InstantAmperage", 0);
+        setNumProp("InstantAmperage", estMa);
+        setNumProp("AppleRawBatteryVoltage", fSmoothMv);
         setNumProp("DesignCapacity", kDesignCapacityMah);
         setNumProp("AppleRawMaxCapacity", kDesignCapacityMah);
         setNumProp("NominalChargeCapacity", kDesignCapacityMah);
         setNumProp("AppleRawCurrentCapacity", (pct * kDesignCapacityMah) / 100U);
+        setStrProp(kIOPMPSSerialKey, "MERLINX-BATT-001");
         if (tempValid) {
             /* IOPMPowerSource Temperature is in hundredths of a degree C */
             setNumProp("Temperature", tempMc / 10);
         }
+        publishAdapterDetails(fExternal);
 
         if (!fPublished) {
+            /* Flush properties to IORegistry before registerService() so first match sees them */
+            updateStatus();
             fPublished = true;
             registerService();
+            updateStatus();
+            if (merlinx_usb_log_line) {
+                OSDictionary *match = IOService::serviceMatching("IOPMPowerSource");
+                IOService *found = match ? IOService::waitForMatchingService(match, 0ULL) : nullptr;
+                const bool matchedSelf = (found == this);
+                OSSafeReleaseNULL(found);
+                OSSafeReleaseNULL(match);
+                merlinx_usb_log_line(
+                    "[BATT] published match=%d reg=%d cast=%d\n",
+                    matchedSelf ? 1 : 0,
+                    (getState() & kIOServiceRegisteredState) ? 1 : 0,
+                    metaCast("IOPMPowerSource") ? 1 : 0);
+            }
+        } else {
+            updateStatus();
         }
-        updateStatus();
 
         if (merlinx_usb_log_line && (initialLog || ++fLogTicks >= kLogEveryTicks)) {
             fLogTicks = 0U;
@@ -227,19 +301,8 @@ class MerlinxBattery : public IOPMPowerSource {
     }
 
 public:
-    bool initAndStart(IOService *provider)
+    bool startBattery()
     {
-        if (!IOPMPowerSource::init()) {
-            return false;
-        }
-        if (!attach(provider)) {
-            return false;
-        }
-        if (!IOPMPowerSource::start(provider)) {
-            detach(provider);
-            return false;
-        }
-
         fWorkLoop = IOWorkLoop::workLoop();
         if (!fWorkLoop) {
             return false;
@@ -279,12 +342,17 @@ extern "C" void merlinx_battery_start(void)
     }
 
     MerlinxBattery *batt = OSTypeAlloc(MerlinxBattery);
-    if (!batt) {
+    if (!batt || !batt->init() || !batt->attach(platform)) {
+        if (batt) {
+            batt->release();
+        }
         return;
     }
-    if (!batt->initAndStart(platform)) {
+    if (!batt->startBattery()) {
+        batt->detach(platform);
         batt->release();
         return;
     }
+    batt->release(); /* platform attachment holds the service */
     gBatteryStarted = true;
 }
