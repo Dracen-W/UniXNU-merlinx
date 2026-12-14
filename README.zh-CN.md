@@ -4,27 +4,30 @@
 
 # UniXNU-merlinx（iOS 16.7.16 / `20H392`）
 
+> **仓库封包归档说明（2026 年 12 月）：** 本仓库已完成阶段性真机验证并正式封包归档（只读保留），以避免在 Redmi Note 9（`merlinx`）上与社区同类工作重复投入。同机型的其他相关移植项目可参考 [Yousef13710/IOS-for-Merlinx](https://github.com/Yousef13710/IOS-for-Merlinx) 与 [Gytis283123/ios-merlin-merlin-2](https://github.com/Gytis283123/ios-merlin-merlin-2)。所有代码、提交历史、真机验证补丁与踩坑文档均完整保留供后续参考。
+
 构建状态：[![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml) [![路线图](https://img.shields.io/badge/%E8%B7%AF%E7%BA%BF%E5%9B%BE-GitHub%20Project-2A5BD7?logo=github)](https://github.com/users/Dracen-W/projects/4)
 
 **小米 Redmi Note 9（`merlinx`，MediaTek MT6768 / Helio G85）** 的 UniXNU 设备仓库，当前默认分支适配目标为 **iPhone X（`iPhone10,6`，`d221ap`）iOS 16.7.16（`20H392`，XNU `8796.141.3`，Darwin `22.6.0`）**。
 
 > **分支说明：** 默认 `iOS` 分支为当前活跃的 iOS 16.7.16（`20H392`）移植。如需查看早期的 iPadOS 17.7.11（`21H461`）基线，请切换到 [`ipados-stable-version`](https://github.com/Dracen-W/UniXNU-merlinx/tree/ipados-stable-version) 分支。
 
-## 当前真机进度（iOS 16.7.16 `20H392` — Step 3c 已完成）
+## 归档时最终真机进度（iOS 16.7.16 `20H392` — Step 5）
 
 | 子系统 | 状态 | 真机实测现状 |
 | --- | --- | --- |
 | 启动链（`uefi-merlinx` + `DarwinBoot`） | 已真机验证（`4d3a665`） | 从 `p33` 引导 8 核 XNU `8796.141.3`（`boot.img` 必须 `<= 64 MiB`；BL 拒绝 `fastboot boot`，需 `fastboot flash boot`）。 |
 | CPU（`AMP 6E+2P` + `PAN`） | 已真机验证（`a237899`） | `__ARM_AMP__=1` 大小核双集群调度（6×Cortex-A55 + 2×Cortex-A75，ARMv8.2 非 PAC，4 KiB 页），`armcpu-edge=1`、`armcpu-self-ipi=1`（0 次 IPI panic），原生 PAN 开启。 |
 | 内存 / Jetsam | 已真机验证（`4d932e5`） | **3 GiB 可用内存**（`uefi-merlinx@4d3a665` + `4d932e5`），配合 `jetsam_memlimit_floor_mb=256`，340 秒以上交互运行 0 次 SpringBoard Respring。 |
-| 存储（`NativeEmmc`） | 已真机验证（`5f489a0`） | 8-bit DDR eMMC 5.1，DMA 约 41.2 MB/s；OS、SystemOS cryptex 与持久化 Data 正常挂载，已移除 `IOSleep(1)` 轮询阻塞（`5f489a0`）。 |
+| 存储（`NativeEmmc`） | 已真机验证（Step 4/5） | 8-bit HS200 eMMC 5.1（DMA 约 `164.3 MB/s`，`INTID 132` 中断唤醒）；OS、SystemOS cryptex 与持久化 Data 正常挂载。 |
 | 显示（`NativeLegacyDisplay` + OVL0） | 已真机验证（`a237899`） | MT6768 OVL0 硬件双缓冲（`buf0=0x7d784000`、`buf1=0x7e140000`，Write-then-Wait `FME_CPL`）+ `gpuWrote()` GPU fence 同步（`sync=600 tmo=0`、`gpu_waits=436/600`）。**零画面撕裂**，锁屏、桌面、图标缩放动画与多任务切换正常渲染。 |
 | GPU（`Mali-G52` + `MaliMetal`） | 已真机验证（`a8efb46` / `763ffaa`） | `GPU_ID 0x74021000`，MT6768 `intpol` `INTID 308` 中断唤醒（`5c802ca`）、显示层全局 fence 同步（`cd31fe9`/`a8efb46`），以及 `purgeHold` + `IOSurface` usecount + `shadow_splice` 修复（`d722306`/`f02d274`/`763ffaa`），实现 **0 Respring**。 |
 | 触摸与手势（`FocalTechTouch-FT8719` + `MerlinxHidInput`） | 已真机验证（`b7cd252`） | SPI0 固件加载（`stage 3/3 err 0`、`id8719 ver10`）、实时多点触控（`FTS-HID`）以及 iPhone X 底部 Home Indicator / 多任务边缘手势（`Touch Valid` + `FromEdgeTip` `0x800` hook）。中断推送留待 Step 4。 |
-| 电源 / DVFS（`UniXNU-MT6768-common/power/`） | 已真机验证（Phase 1） | CPU/GPU/CCI DVFS 与 MT6358 PMIC 压差追踪、开机全速保持（`DISP FRAME 1 + 15s`）及 **400–850 MHz GPU 无级 DDS 调频**（`UniXNU-MT6768-common@713890e`）已跑通；`850 MHz` 为临时上限，待 Phase 2 温控/能效优化后放开至 `950 MHz`。 |
-| USB 双向通道与背光 | 计划中（Step 4） | Mode A MUSB EP0 日志/命令通道可用（`merlinx_usb_log.py`）；CDC-ECM / `usbmuxd` 双向通道与屏幕背光控制排入 Step 4。 |
+| 电源 / DVFS 与温控（`UniXNU-MT6768-common/power/`） | 已真机验证（Step 5） | CPU/GPU/CCI DVFS 与 MT6358 PMIC 压差追踪、400–850 MHz GPU 无级 DDS 调频，以及 MT6768 8 路温度传感器 + 4 档迟滞限频（真机实测 `70°C -> L1`、`64.5°C -> L0` 回退）。 |
+| USB 通道与背光（`MerlinxBacklight`） | 已真机验证（Step 4/5） | Mode A MUSB EP0 日志/命令通道可用（`merlinx_usb_log.py`）；KTD3136 I2C 屏幕背光控制已真机验证。 |
 | 音频与音量 HUD（`UniXNU-MT6768-common/audio/` + `MerlinxAudio`） | 已真机验证（Step 4c） | 端到端扬声器发声真机通过：MT6768 AFE DL1 + I2S3（`0x0A09`，48 kHz 16-bit）+ Cirrus Logic CS35L41 B2 SmartPA（SPI3）与 CoreAudio `AudioServerPlugIn` 全链路贯通，音量 HUD、实体音量键与控制中心滑块均正常；3.5 mm 耳机与麦克风留待后续。 |
-| Wi-Fi / 蓝牙 / 电池 / 基带 | 计划中 | 尚未进入开发阶段；`docs/` 下对应的上游通用参考文档已刻意保留供后续参考。 |
+| 电池（`MerlinxBattery` + MT6358 AUXADC） | 内核层已验证（Step 5） | MT6358 PMIC AUXADC（`BATADC`/`VCDT`/`BAT_TEMP`）+ 101 点 OCV 查表与 `IOPMPowerSource` 注册均已真机跑通（`90–99%`、`4.30–4.40 V`、`36.6–38.2°C`）；归档时 iOS 16 `powerlogHelperd` 与状态栏图标显示未完全打通。 |
+| Wi-Fi / 蓝牙 / 基带 | 未实现 | 归档时未纳入范围；`docs/` 下的上游参考文档完整保留供参考。 |
 
 ## 文档导航
 

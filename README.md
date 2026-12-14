@@ -4,27 +4,30 @@
 
 # UniXNU-merlinx (iOS 16.7.16 / `20H392`)
 
+> **Repository Archived (December 2026):** Active development on this repository has concluded and the repository is archived in read-only state to avoid duplicating community work on Redmi Note 9 (`merlinx`). For related iOS/UniXNU efforts on `merlinx`, see [Yousef13710/IOS-for-Merlinx](https://github.com/Yousef13710/IOS-for-Merlinx) and [Gytis283123/ios-merlin-merlin-2](https://github.com/Gytis283123/ios-merlin-merlin-2). All code, commits, hardware-verified patches, and documentation remain preserved here as a reference.
+
 Status: [![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml) [![Roadmap](https://img.shields.io/badge/Roadmap-GitHub%20Project-2A5BD7?logo=github)](https://github.com/users/Dracen-W/projects/4)
 
 UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 / Helio G85)** targeting **iPhone X (`iPhone10,6`, `d221ap`) iOS 16.7.16 (`20H392`, XNU `8796.141.3`, Darwin `22.6.0`)**.
 
 > **Branches:** The default `iOS` branch tracks the active iOS 16.7.16 (`20H392`) port. Looking for the earlier iPadOS 17.7.11 (`21H461`) baseline? Switch to the [`ipados-stable-version`](https://github.com/Dracen-W/UniXNU-merlinx/tree/ipados-stable-version) branch.
 
-## Honest Current Status (`20H392` on Real Hardware — Step 3c Complete)
+## Final Hardware Status at Archive (`20H392` on Real Hardware — Step 5)
 
 | Subsystem | Status | Reality on Device |
 | --- | --- | --- |
 | Boot Chain (`uefi-merlinx` + `DarwinBoot`) | Verified (`4d3a665`) | Boots 8-core XNU `8796.141.3` from `p33` (`boot.img` must stay `<= 64 MiB`; bootloader rejects `fastboot boot`, flash via `fastboot flash boot`). |
 | CPU (`AMP 6E+2P` + `PAN`) | Verified (`a237899`) | `__ARM_AMP__=1` 2-cluster scheduling (6×Cortex-A55 E-cores + 2×Cortex-A75 P-cores, ARMv8.2 non-PAC, 4 KiB pages), `armcpu-edge=1`, `armcpu-self-ipi=1` (0 IPI panics), native PAN enabled. |
 | Memory / Jetsam | Verified (`4d932e5`) | **3 GiB RAM** (`owned_memory_size = 3 GiB` via `uefi-merlinx@4d3a665` + `4d932e5`) with `jetsam_memlimit_floor_mb=256`; 0 SpringBoard Resprings across 340 s+ runs. |
-| Storage (`NativeEmmc`) | Verified (`5f489a0`) | 8-bit DDR eMMC 5.1, DMA ~41.2 MB/s; OS, SystemOS cryptex, and persistent Data mount cleanly; `IOSleep(1)` poll stall removed (`5f489a0`). |
+| Storage (`NativeEmmc`) | Verified (Step 4/5) | 8-bit HS200 eMMC 5.1 (`164.3 MB/s` DMA, `INTID 132` IRQ wakeups); OS, SystemOS cryptex, and persistent Data mount cleanly. |
 | Display (`NativeLegacyDisplay` + OVL0) | Verified (`a237899`) | MT6768 OVL0 hardware double-buffering (`buf0=0x7d784000`, `buf1=0x7e140000`, Write-then-Wait `FME_CPL`) + `gpuWrote()` GPU fence sync (`sync=600 tmo=0`, `gpu_waits=436/600`). **Zero screen tearing**; Lock Screen, Home Screen, icon-zoom app animations, and App Switcher render cleanly. |
 | GPU (`Mali-G52` + `MaliMetal`) | Verified (`a8efb46` / `763ffaa`) | `GPU_ID 0x74021000`, MT6768 `intpol` `INTID 308` IRQ wakeups (`5c802ca`), global display fence sync (`cd31fe9`/`a8efb46`), and `purgeHold` + `IOSurface` usecount + `shadow_splice` fixes (`d722306`/`f02d274`/`763ffaa`) yielding **0 Resprings**. |
 | Touch (`FocalTechTouch-FT8719` + `MerlinxHidInput`) | Verified (`b7cd252`) | SPI0 firmware load (`stage 3/3 err 0`, `id8719 ver10`), live multi-touch (`FTS-HID`), and iPhone X bottom-edge Home Indicator / App Switcher gestures (`Touch Valid` + `FromEdgeTip` `0x800` hook). IRQ-pushed touch delivery planned in Step 4. |
-| Power / DVFS (`UniXNU-MT6768-common/power/`) | Verified (Phase 1) | CPU/GPU/CCI DVFS with MT6358 PMIC VSRAM/VPROC tracking, boot full-speed hold (`DISP FRAME 1 + 15s`), and **400–850 MHz stepless GPU DDS** (`UniXNU-MT6768-common@713890e`, temporary `850 MHz` ceiling before Phase 2 thermal/power tuning raises it to `950 MHz`). |
-| USB Channel & Backlight | Planned (Step 4) | Mode A MUSB EP0 log/command channel works (`merlinx_usb_log.py`); bidirectional CDC-ECM / `usbmuxd` and panel backlight control are scheduled for Step 4. |
+| Power / DVFS & Thermal (`UniXNU-MT6768-common/power/`) | Verified (Step 5) | CPU/GPU/CCI DVFS with MT6358 PMIC VSRAM/VPROC tracking, 400–850 MHz stepless GPU DDS, and MT6768 8-sensor thermal polling with 4-level hysteresis throttling (`L1` at `70°C` -> `L0` at `64.5°C` verified on hardware). |
+| USB Channel & Backlight (`MerlinxBacklight`) | Verified (Step 4/5) | Mode A MUSB EP0 log/command channel works (`merlinx_usb_log.py`); KTD3136 I2C panel backlight driver verified on hardware. |
 | Audio & Volume HUD (`UniXNU-MT6768-common/audio/` + `MerlinxAudio`) | Verified (Step 4c) | End-to-end speaker playback verified on hardware via MT6768 AFE DL1 + I2S3 (`0x0A09`, 48 kHz 16-bit) + Cirrus Logic CS35L41 B2 SmartPA (SPI3) and CoreAudio `AudioServerPlugIn`; Volume HUD, hardware buttons, and Control Center slider all work. 3.5 mm jack/mic pending. |
-| Wi-Fi / Bluetooth / Battery / Cellular | Planned | Not implemented yet; upstream reference docs under `docs/` are intentionally retained for future phases. |
+| Battery (`MerlinxBattery` + MT6358 AUXADC) | Kernel Verified (Step 5) | MT6358 PMIC AUXADC (`BATADC`/`VCDT`/`BAT_TEMP`) + 101-point OCV curve and `IOPMPowerSource` registration work in kernel (`90–99%`, `4.30–4.40 V`, `36.6–38.2°C`); iOS 16 `powerlogHelperd` / status-bar UI integration left incomplete at archive. |
+| Wi-Fi / Bluetooth / Cellular | Not implemented | Out of scope at archive; upstream reference docs under `docs/` are retained for reference. |
 
 ## Documentation Map
 
