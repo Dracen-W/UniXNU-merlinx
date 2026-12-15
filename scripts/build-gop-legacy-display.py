@@ -7,6 +7,7 @@ iPadOS 17.7.11 kernel.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -59,6 +60,12 @@ def extract_vtable_and_undef(obj_path: Path, vtable_sym: str, slot_count: int):
 
 
 def generate_firmware_c(fw_bin: Path, out_c: Path):
+    if not fw_bin.is_file():
+        raise SystemExit(
+            f'Missing proprietary FT8719 panel firmware: {fw_bin}\n'
+            'Extract /vendor/firmware/focaltech_ts_fw_xinli.bin from your merlinx device '
+            '(see drivers/FocalTechTouch/firmware/README.md) or set FTS_FIRMWARE_BIN.'
+        )
     raw = fw_bin.read_bytes()
     lines = [
         '#include <stdint.h>',
@@ -344,7 +351,8 @@ hid_header += '};\nstatic_assert(sizeof(IOHIDDevice)==0xd0,"Original device inst
 (OUT / 'OriginalHidDeviceABI.h').write_text(hid_header)
 
 fw_c = OUT / 'fts_firmware_blob.c'
-generate_firmware_c(FTS_DIR / 'firmware/focaltech_ts_fw_xinli.bin', fw_c)
+fw_bin = Path(os.environ['FTS_FIRMWARE_BIN']) if os.environ.get('FTS_FIRMWARE_BIN') else FTS_DIR / 'firmware/focaltech_ts_fw_xinli.bin'
+generate_firmware_c(fw_bin, fw_c)
 
 run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'])
 run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeGOPPresenter'])
