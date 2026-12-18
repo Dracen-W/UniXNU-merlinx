@@ -6,7 +6,7 @@ soc = "MT6768"
 os_profile = "ios-16.7.16-20H392"
 # Related repositories (rendered by the device documentation workflow):
 #   UniXNU-merlinx, uefi-merlinx, UniXNU-MT6768-common, NativeEmmc, Mali-G52, MaliMetal
-summary = "Redmi Note 9 (merlinx, MT6768) iOS 16.7.16 (20H392, iPhone10,6) bring-up: Step 3c hardware-verified with 3 GiB RAM, 8-core AMP 6E+2P (__ARM_AMP__=1, armcpu-self-ipi=1, 0 panics), NativeEmmc (DMA 41.2 MB/s, no-sleep poll), MT6768 OVL0 hardware double-buffered VSync + Mali-G52 GPU fence sync (0 tearing), Mali-G52 intpol INTID 308 IRQ + MaliMetal 0-Respring stability (purgeHold/IOSurface/shadow_splice), FocalTech FT8719 SPI0 touch with iPhone X edge gestures, and Phase 1 MT6768/MT6358 DVFS. Step 4 targets GPU DVFS 850 MHz boost tuning, IRQ-pushed touch, cs-lazy=1, USB CDC-ECM/usbmuxd, CoreAudio/Volume HUD, backlight, Phase 2 thermal/sleep, and Wi-Fi/BT/battery."
+summary = "Redmi Note 9 (merlinx, MT6768) iOS 16.7.16 (20H392, iPhone10,6) bring-up (temporarily paused Dec 2026; may resume if specific needs or other factors arise): hardware-verified through Step 5 with 3 GiB RAM, 8-core AMP 6E+2P (__ARM_AMP__=1, armcpu-self-ipi=1, 0 panics), NativeEmmc HS200 (164.3 MB/s DMA + IRQ), MT6768 OVL0 hardware double-buffering + Mali-G52 GPU fence sync (0 tearing), Mali-G52 + MaliMetal (0 Resprings), FT8719 SPI0 touch + edge gestures, KTD3136 backlight, CS35L41 speaker audio + Volume HUD, MT6768/MT6358 DVFS + 8-sensor thermal throttling, and kernel-side MT6358 AUXADC battery sensing."
 repositories = [
   { name = "UniXNU-merlinx", url = "https://github.com/Dracen-W/UniXNU-merlinx", role = "device" },
   { name = "uefi-merlinx", url = "https://github.com/Dracen-W/uefi-merlinx", role = "firmware" },
@@ -65,6 +65,7 @@ limits = ["GIC affinity and per-CPU interrupt coverage are not fully audited."]
 next_action = ["Record the per-CPU startup checkpoints and the GIC configuration."]
 evidence = [
   { kind = "source", reference = "configs/merlinx_defconfig", result = "ArmCpu and the architectural timer are selected." },
+  { kind = "device", reference = "https://github.com/Dracen-W/UniXNU-merlinx", command = "fastboot flash boot <merlinx-boot.img>", revision = "a237899424ffcfe33e405a023e75a6cb9eaec84e", result = "8-core AMP (6xCortex-A55 + 2xCortex-A75) enters scheduler with __ARM_AMP__=1, armcpu-edge=1 and armcpu-self-ipi=1 (0 IPI panics)." },
 ]
 
 [[area]]
@@ -81,6 +82,7 @@ limits = ["DMA ownership and SMMU translation are not implemented for this board
 next_action = ["Audit the reserved-memory and DMA windows against the final device tree."]
 evidence = [
   { kind = "source", reference = "scripts/make-merlinx-adt.py", result = "The generator encodes the DRAM and owned-memory values." },
+  { kind = "device", reference = "https://github.com/Dracen-W/UniXNU-merlinx", command = "fastboot flash boot <merlinx-boot.img>", revision = "a237899424ffcfe33e405a023e75a6cb9eaec84e", result = "3 GiB owned_memory_size with jetsam_memlimit_floor_mb=256 boots cleanly with 0 SpringBoard Resprings across 340s+ runs." },
 ]
 
 [[area]]
@@ -114,6 +116,7 @@ limits = ["Backlight control is not yet wired; display scanout still uses CPU co
 next_action = ["Add panel backlight control and investigate GPU DVFS 850 MHz boost scaling to reduce gpu_waits latency spikes in Step 4."]
 evidence = [
   { kind = "source", reference = "patches/xnu/offline-owner-systemos-mount.patch", result = "The GOP status lines and panic screen are linked into the kernel." },
+  { kind = "device", reference = "https://github.com/Dracen-W/UniXNU-merlinx", command = "fastboot flash boot <merlinx-boot.img>", revision = "a237899424ffcfe33e405a023e75a6cb9eaec84e", result = "OVL0 hardware double-buffering (buf0/buf1) + NativeMali GPU fence sync renders Lock Screen and Home Screen with 0 tearing (sync=600 tmo=0); KTD3136 backlight verified." },
 ]
 
 [[area]]
@@ -130,6 +133,7 @@ limits = ["Touch reporting currently polls the FT8719 snapshot; pure IRQ-pushed 
 next_action = ["Switch FocalTechTouch to IRQ-pushed delivery via fts_board_irq_wait to reduce touch-to-display latency."]
 evidence = [
   { kind = "source", reference = "https://github.com/Dracen-W/FocalTechTouch-FT8719/blob/main/FtsProbe.cpp", result = "Staged FT8719 SPI probe, firmware loader and HID contact snapshot are wired to the board SPI0 and NativeHidInput bridge." },
+  { kind = "device", reference = "https://github.com/Dracen-W/UniXNU-merlinx", command = "fastboot flash boot <merlinx-boot.img>", revision = "a237899424ffcfe33e405a023e75a6cb9eaec84e", result = "FT8719 SPI0 firmware load (id8719 ver10), live multi-touch, iPhone X bottom-edge gestures and PMIC hardware buttons verified on device." },
 ]
 
 [[area]]
@@ -167,32 +171,36 @@ evidence = []
 
 [[area]]
 id = "audio"
-status = "planned"
+status = "device-verified"
 components = []
-paths = ["drivers/**", "package/**", "scripts/**"]
-inputs = ["Audio DSP, codec and speaker routing."]
-configuration = ["No audio driver is selected."]
-procedure = ["Inventory the audio DSP and codec before implementing a route."]
-findings = ["No audio path exists in the current image."]
+paths = ["package/MerlinxAudio.cpp", "package/MerlinxAudio.h", "scripts/build-gop-legacy-display.py"]
+inputs = ["MT6768 AFE DL1 + I2S3 (48 kHz 16-bit), Cirrus Logic CS35L41 B2 SmartPA (SPI3) and CoreAudio AudioServerPlugIn."]
+configuration = ["MerlinxAudio bridges CoreAudio AudioServerPlugIn to UniXNU-MT6768-common AFE DL1/I2S3 and CS35L41 speaker amplification."]
+procedure = ["Flash the boot image, trigger audio playback and adjust volume via hardware buttons or Control Center."]
+findings = ["End-to-end speaker playback, Volume HUD, hardware volume keys and Control Center slider work on device."]
 completion = ["A declared route carries audio through playback or capture."]
-limits = ["Audio support is outside the current bring-up scope."]
-next_action = ["Inventory the audio hardware after launchd services are stable."]
-evidence = []
+limits = ["3.5 mm headphone jack and microphone capture are not yet implemented while development is paused."]
+next_action = ["Temporarily paused; may add jack and microphone routing if development resumes."]
+evidence = [
+  { kind = "source", reference = "package/MerlinxAudio.cpp", result = "MerlinxAudioService and CS35L41/AFE playback bridge are linked into the kernel." },
+  { kind = "device", reference = "https://github.com/Dracen-W/UniXNU-merlinx", command = "fastboot flash boot <merlinx-boot.img>", revision = "a8b08d4f56e4d8c1b9c42d20523d6058f675a83e", result = "CS35L41 (devid=0x00035a40 revid=0xb2) and MT6768 AFE DL1/I2S3 play 48 kHz speaker audio with working Volume HUD." },
+]
 
 [[area]]
 id = "power"
-status = "implemented"
+status = "device-verified"
 components = []
-paths = ["package/ShengPlatformPower.cpp", "scripts/build-merlinx-platform-power.py", "patches/xnu/sheng-platform-power.patch"]
-inputs = ["MT6768 PMIC, power keys and the platform power handoff."]
-configuration = ["The merlinx platform power archive and the sheng PMGR integration are linked into the kernel."]
-procedure = ["Build the platform power archive and boot the kernel from p33."]
-findings = ["The PMIC keys drive the UEFI menu and the kernel reaches launchd with the platform power path linked."]
+paths = ["package/MerlinxDvfsBridge.cpp", "package/MerlinxBattery.cpp", "package/ShengPlatformPower.cpp", "scripts/build-merlinx-platform-power.py"]
+inputs = ["MT6768 PLL/DVFS, MT6358 PMIC VSRAM/VPROC/VGPU rails, MT6768 8-sensor thermal bank and MT6358 AUXADC."]
+configuration = ["MerlinxDvfsBridge runs CPU/GPU/CCI DVFS with 4-level 8-sensor thermal hysteresis throttling; MerlinxBattery publishes an IOPMPowerSource from MT6358 AUXADC."]
+procedure = ["Flash the boot image and observe [DVFS], [THERM] and [BATT] telemetry over the MUSB log channel."]
+findings = ["CPU/GPU/CCI DVFS (400-850 MHz stepless GPU DDS), 8-sensor thermal throttling (L1 at 70C -> L0 at 64.5C) and kernel AUXADC battery telemetry (90-99%, 4.30-4.40V, 36.6-38.2C) work on hardware."]
 completion = ["Declared power controls and battery readings match the board and sleep/resume restores peripherals."]
-limits = ["Battery reporting and suspend/resume are not implemented."]
-next_action = ["Add battery reporting and a suspend/resume path when userland is stable."]
+limits = ["iOS 16 powerlogHelperd / status-bar battery UI integration and suspend/resume remain incomplete while development is paused."]
+next_action = ["Temporarily paused; DVFS, thermal throttling and MT6358 AUXADC drivers remain maintained in UniXNU-MT6768-common."]
 evidence = [
   { kind = "source", reference = "scripts/build-merlinx-platform-power.py", result = "The platform power archive is built for the kernel." },
+  { kind = "device", reference = "https://github.com/Dracen-W/UniXNU-merlinx", command = "fastboot flash boot <merlinx-boot.img>", revision = "a8b08d4f56e4d8c1b9c42d20523d6058f675a83e", result = "Dynamic CPU/GPU/CCI DVFS, 8-sensor thermal throttling (L1/L0 hysteresis) and MT6358 AUXADC battery telemetry verified on hardware." },
 ]
 
 [[area]]

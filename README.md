@@ -4,7 +4,7 @@
 
 # UniXNU-merlinx (iOS 16.7.16 / `20H392`)
 
-> **Repository Archived (December 2026):** Active development on this repository has concluded and the repository is archived in read-only state to avoid duplicating community work on Redmi Note 9 (`merlinx`). For related iOS/UniXNU efforts on `merlinx`, see [Yousef13710/IOS-for-Merlinx](https://github.com/Yousef13710/IOS-for-Merlinx) and [Gytis283123/ios-merlin-merlin-2](https://github.com/Gytis283123/ios-merlin-merlin-2). All code, commits, hardware-verified patches, and documentation remain preserved here as a reference.
+> **Development Temporarily Paused (December 2026):** Active development on this repository is temporarily paused (kept read-only for now) to avoid duplicating community work on Redmi Note 9 (`merlinx`). Development may resume in the future if specific needs or other factors arise. For related iOS/UniXNU efforts on `merlinx`, see [Yousef13710/IOS-for-Merlinx](https://github.com/Yousef13710/IOS-for-Merlinx) and [Gytis283123/ios-merlin-merlin-2](https://github.com/Gytis283123/ios-merlin-merlin-2). All code, commits, hardware-verified patches, and documentation remain preserved here as a reference.
 
 Status: [![macOS build](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml/badge.svg?branch=iOS)](https://github.com/Dracen-W/UniXNU-merlinx/actions/workflows/macos.yml) [![Roadmap](https://img.shields.io/badge/Roadmap-GitHub%20Project-2A5BD7?logo=github)](https://github.com/users/Dracen-W/projects/4)
 
@@ -12,7 +12,7 @@ UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 /
 
 > **Branches:** The default `iOS` branch tracks the active iOS 16.7.16 (`20H392`) port. Looking for the earlier iPadOS 17.7.11 (`21H461`) baseline? Switch to the [`ipados-stable-version`](https://github.com/Dracen-W/UniXNU-merlinx/tree/ipados-stable-version) branch.
 
-## Final Hardware Status at Archive (`20H392` on Real Hardware — Step 5)
+## Current Hardware Status at Pause (`20H392` on Real Hardware — Step 5)
 
 | Subsystem | Status | Reality on Device |
 | --- | --- | --- |
@@ -26,8 +26,8 @@ UniXNU device repository for **Xiaomi Redmi Note 9 (`merlinx`, MediaTek MT6768 /
 | Power / DVFS & Thermal (`UniXNU-MT6768-common/power/`) | Verified (Step 5) | CPU/GPU/CCI DVFS with MT6358 PMIC VSRAM/VPROC tracking, 400–850 MHz stepless GPU DDS, and MT6768 8-sensor thermal polling with 4-level hysteresis throttling (`L1` at `70°C` -> `L0` at `64.5°C` verified on hardware). |
 | USB Channel & Backlight (`MerlinxBacklight`) | Verified (Step 4/5) | Mode A MUSB EP0 log/command channel works (`merlinx_usb_log.py`); KTD3136 I2C panel backlight driver verified on hardware. |
 | Audio & Volume HUD (`UniXNU-MT6768-common/audio/` + `MerlinxAudio`) | Verified (Step 4c) | End-to-end speaker playback verified on hardware via MT6768 AFE DL1 + I2S3 (`0x0A09`, 48 kHz 16-bit) + Cirrus Logic CS35L41 B2 SmartPA (SPI3) and CoreAudio `AudioServerPlugIn`; Volume HUD, hardware buttons, and Control Center slider all work. 3.5 mm jack/mic pending. |
-| Battery (`MerlinxBattery` + MT6358 AUXADC) | Kernel Verified (Step 5) | MT6358 PMIC AUXADC (`BATADC`/`VCDT`/`BAT_TEMP`) + 101-point OCV curve and `IOPMPowerSource` registration work in kernel (`90–99%`, `4.30–4.40 V`, `36.6–38.2°C`); iOS 16 `powerlogHelperd` / status-bar UI integration left incomplete at archive. |
-| Wi-Fi / Bluetooth / Cellular | Not implemented | Out of scope at archive; upstream reference docs under `docs/` are retained for reference. |
+| Battery (`MerlinxBattery` + MT6358 AUXADC) | Kernel Verified (Step 5) | MT6358 PMIC AUXADC (`BATADC`/`VCDT`/`BAT_TEMP`) + 101-point OCV curve and `IOPMPowerSource` registration work in kernel (`90–99%`, `4.30–4.40 V`, `36.6–38.2°C`); iOS 16 `powerlogHelperd` / status-bar UI integration remains incomplete while development is paused. |
+| Wi-Fi / Bluetooth / Cellular | Not implemented | Not yet implemented; upstream reference docs under `docs/` are retained for future reference. |
 
 ## Documentation Map
 
